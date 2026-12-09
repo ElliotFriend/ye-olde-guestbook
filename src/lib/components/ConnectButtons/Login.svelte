@@ -3,7 +3,7 @@
         account,
         describeConnectionError,
         userDismissedPasskey,
-    } from '#lib/smartAccountClient.js';
+    } from '#lib/stellar/smartAccountClient.js';
     import { toaster } from '#lib/toaster.js';
     import { wallet } from '#lib/state/UserState.svelte.js';
 

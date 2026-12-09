@@ -8,7 +8,7 @@
     import X from '@lucide/svelte/icons/x';
 
     import ye_olde_guestbook from '#lib/contracts/ye_olde_guestbook.js';
-    import { account } from '#lib/smartAccountClient.js';
+    import { account } from '#lib/stellar/smartAccountClient.js';
     import { toaster } from '#lib/toaster.js';
     import { wallet } from '#lib/state/UserState.svelte.js';
 

@@ -1,7 +1,7 @@
 <script lang="ts">
     import { Dialog, Portal } from '@skeletonlabs/skeleton-svelte';
     import { toaster } from '#lib/toaster.js';
-    import { account, userDismissedPasskey } from '#lib/smartAccountClient.js';
+    import { account, userDismissedPasskey } from '#lib/stellar/smartAccountClient.js';
     import { PUBLIC_NATIVE_TOKEN_CONTRACT } from '$app/env/public';
     import { wallet } from '#lib/state/UserState.svelte.js';
 

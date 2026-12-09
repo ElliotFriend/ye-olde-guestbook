@@ -4,7 +4,7 @@
         seContractLink,
         seLedgerLink,
         seTransactionLink,
-    } from '#lib/stellarExpert.js';
+    } from '#lib/stellar/stellarExpert.js';
     import TruncatedAddress from '#lib/components/ui/TruncatedAddress.svelte';
 
     interface Props {

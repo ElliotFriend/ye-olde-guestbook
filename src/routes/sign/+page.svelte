@@ -5,7 +5,8 @@
     import Signature from '@lucide/svelte/icons/signature';
     import LoaderCircle from '@lucide/svelte/icons/loader-circle';
 
-    import { account, rpc } from '#lib/smartAccountClient.js';
+    import { account } from '#lib/stellar/smartAccountClient.js';
+    import { rpc } from '#lib/stellar/rpc.js';
     import { toaster } from '#lib/toaster.js';
     import { wallet } from '#lib/state/UserState.svelte.js';
     import ye_olde_guestbook from '#lib/contracts/ye_olde_guestbook.js';

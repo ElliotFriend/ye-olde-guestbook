@@ -12,8 +12,8 @@
 
     import { toaster } from '#lib/toaster.js';
     import { wallet } from '#lib/state/UserState.svelte.js';
-    import { seContractLink } from '#lib/stellarExpert.js';
-    import { account, getNativeBalance } from '#lib/smartAccountClient.js';
+    import { seContractLink } from '#lib/stellar/stellarExpert.js';
+    import { account, getNativeBalance } from '#lib/stellar/smartAccountClient.js';
     import { PUBLIC_NATIVE_TOKEN_CONTRACT } from '$app/env/public';
     import Identicon from '#lib/components/ui/Identicon.svelte';
     import TruncatedAddress from '#lib/components/ui/TruncatedAddress.svelte';

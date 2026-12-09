@@ -66,8 +66,11 @@ The frontend files are found in the `/src` directory. It's a
 located in the `/src/routes/api` directory. Components and utilities are
 included in the `/src/lib` directory.
 
-- `src/lib/smartAccountClient.ts` wires up Smart Account Kit and exposes the
-  `account`, and a `getNativeBalance` helper function.
+- `src/lib/stellar/smartAccountClient.ts` wires up Smart Account Kit and
+  exposes the `account`, and a `getNativeBalance` helper function.
+- `src/lib/stellar/rpc.ts` exposes the Stellar RPC server, kept separate so
+  server-only code can read from the network without loading Smart Account
+  Kit.
 - `src/routes/api/send/+server.ts` proxies transaction submissions to the
   relayer so the API key never reaches the browser.
 

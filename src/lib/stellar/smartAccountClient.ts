@@ -1,4 +1,4 @@
-import { Server, Api } from '@stellar/stellar-sdk/rpc';
+import { Api } from '@stellar/stellar-sdk/rpc';
 import {
     Account,
     Address,
@@ -16,6 +16,7 @@ import {
     WalletProvenanceError,
 } from 'smart-account-kit';
 import { browser } from '$app/env';
+import { rpc } from '#lib/stellar/rpc.js';
 
 import {
     PUBLIC_STELLAR_RPC_URL,
@@ -24,11 +25,6 @@ import {
     PUBLIC_WEBAUTHN_VERIFIER_ADDRESS,
     PUBLIC_NATIVE_TOKEN_CONTRACT,
 } from '$app/env/public';
-
-/**
- * A configured Stellar RPC server instance used to interact with the network.
- */
-export const rpc = new Server(PUBLIC_STELLAR_RPC_URL);
 
 /**
  * The smart account client. Wallets are OpenZeppelin smart account contracts,

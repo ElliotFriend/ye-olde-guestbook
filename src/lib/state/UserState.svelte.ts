@@ -1,4 +1,4 @@
-import { account } from '#lib/smartAccountClient.js';
+import { account } from '#lib/stellar/smartAccountClient.js';
 
 class Wallet {
     contractAddress: string | null = $state(null);
