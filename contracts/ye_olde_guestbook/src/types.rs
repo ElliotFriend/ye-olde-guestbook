@@ -21,8 +21,12 @@ pub struct Message {
 #[derive(Copy, Clone, Debug, Eq, PartialEq, PartialOrd, Ord)]
 #[repr(u32)]
 pub enum Error {
-    InvalidMessage = 1,     // The provided message is malformed in some way.
-    NoSuchMessage = 2,      // The message requested does not exist.
-    UnauthorizedToEdit = 3, // Address is not allowed to edit this message.
-    NoDonations = 4,        // Contract has no donations to claim.
+    /// The provided message is malformed in some way.
+    InvalidMessage = 1,
+    /// The message requested does not exist.
+    NoSuchMessage = 2,
+    /// Address is not allowed to edit this message.
+    UnauthorizedToEdit = 3,
+    /// Contract has no donations to claim.
+    NoDonations = 4,
 }
