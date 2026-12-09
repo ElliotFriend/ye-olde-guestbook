@@ -82,9 +82,9 @@
                 class="card bg-surface-100-900 p-4 space-y-4 shadow-xl w-sm max-w-screen-sm z-100"
             >
                 <header class="flex justify-between items-center">
-                    <Dialog.Title class="text-lg font-bold"
-                        >Your Generosity Knows No Bounds!</Dialog.Title
-                    >
+                    <Dialog.Title class="text-lg font-bold">
+                        Your Generosity Knows No Bounds!
+                    </Dialog.Title>
                 </header>
                 <Dialog.Description>
                     Donations help this guestbook stay alive. Please enter the quantity of XLM you
@@ -96,9 +96,9 @@
                 </label>
                 <footer class="flex justify-end gap-4">
                     <Dialog.CloseTrigger class="btn preset-tonal">Cancel</Dialog.CloseTrigger>
-                    <Dialog.CloseTrigger class="btn preset-filled" onclick={donate}
-                        >Confirm</Dialog.CloseTrigger
-                    >
+                    <Dialog.CloseTrigger class="btn preset-filled" onclick={donate}>
+                        Confirm
+                    </Dialog.CloseTrigger>
                 </footer>
             </Dialog.Content>
         </Dialog.Positioner>

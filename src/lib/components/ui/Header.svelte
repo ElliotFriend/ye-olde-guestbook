@@ -40,8 +40,8 @@
             </div>
             <div class="flex-none flex items-center">
                 <a href={resolve('/')} title="Ye Olde Guestbook Home">
-                    <span class="text-lg md:text-xl"
-                        ><div
+                    <span class="text-lg md:text-xl">
+                        <div
                             class="leading-5 bg-linear-to-br from-blue-500 to-cyan-300 bg-clip-text text-transparent box-decoration-clone"
                             style="font-family: 'Jacquard 12';"
                         >
@@ -51,8 +51,8 @@
                             class="leading-5 bg-linear-to-br from-red-500 to-yellow-500 bg-clip-text text-transparent box-decoration-clone"
                         >
                             Guestbook
-                        </div></span
-                    >
+                        </div>
+                    </span>
                 </a>
             </div>
             <div class="hidden md:block flex space-x-1 md:space-x-4">

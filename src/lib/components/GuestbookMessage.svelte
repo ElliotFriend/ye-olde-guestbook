@@ -105,24 +105,30 @@
                                 type="button"
                                 class="btn-icon btn-icon-sm preset-tonal-error"
                                 onclick={cancelEdit}
-                                disabled={isLoading}><X /></button
+                                disabled={isLoading}
                             >
+                                <X />
+                            </button>
                         </div>
                         <div>
                             <button
                                 type="button"
                                 class="btn-icon btn-icon-sm preset-tonal-success"
                                 onclick={submitEdit}
-                                disabled={isLoading}><Check /></button
+                                disabled={isLoading}
                             >
+                                <Check />
+                            </button>
                         </div>
                     {:else}
                         <div>
                             <button
                                 type="button"
                                 class="btn-icon btn-icon-sm preset-tonal"
-                                onclick={() => (isEditing = true)}><SquarePen /></button
+                                onclick={() => (isEditing = true)}
                             >
+                                <SquarePen />
+                            </button>
                         </div>
                     {/if}
                 </div>

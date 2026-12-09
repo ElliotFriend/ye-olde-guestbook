@@ -30,9 +30,9 @@
                 <Switch.Control>
                     <Switch.Thumb />
                 </Switch.Control>
-                <Switch.Label
-                    >Showing <code class="code">{sortNewestFirst ? 'Newest' : 'Oldest'}</code> First</Switch.Label
-                >
+                <Switch.Label>
+                    Showing <code class="code">{sortNewestFirst ? 'Newest' : 'Oldest'}</code> First
+                </Switch.Label>
                 <Switch.HiddenInput />
             </Switch>
         </div>

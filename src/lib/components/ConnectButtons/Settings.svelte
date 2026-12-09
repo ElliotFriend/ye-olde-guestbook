@@ -143,8 +143,10 @@
                             <button
                                 type="button"
                                 class="btn-icon btn-icon-sm preset-tonal-surface"
-                                onclick={copyAddress}><Copy /></button
+                                onclick={copyAddress}
                             >
+                                <Copy />
+                            </button>
                         </div>
                     </div>
                 </div>
@@ -175,9 +177,9 @@
                         <span>View Wallet</span>
                     </a>
                     <DonateButton {getBalance} />
-                    <button class="btn preset-tonal-error w-full" onclick={logout}
-                        ><span><LogOut /></span><span>Logout</span></button
-                    >
+                    <button class="btn preset-tonal-error w-full" onclick={logout}>
+                        <span><LogOut /></span><span>Logout</span>
+                    </button>
                 </nav>
             </Popover.Content>
         </Popover.Positioner>
