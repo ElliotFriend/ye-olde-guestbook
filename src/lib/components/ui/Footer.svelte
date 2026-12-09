@@ -1,5 +1,5 @@
 <script lang="ts">
-    import { networks } from 'ye_olde_guestbook';
+    import { networks } from 'ye-olde-guestbook';
     import StellarExpertLink from './StellarExpertLink.svelte';
 </script>
 

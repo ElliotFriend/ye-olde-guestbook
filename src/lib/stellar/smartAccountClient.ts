@@ -1,3 +1,4 @@
+import '#lib/stellar/bufferPolyfill.js';
 import { Api } from '@stellar/stellar-sdk/rpc';
 import {
     Account,

@@ -1,5 +1,5 @@
 import { rpc } from '#lib/stellar/rpc.js';
-import { networks, type Message } from 'ye_olde_guestbook';
+import { networks, type Message } from 'ye-olde-guestbook';
 import { Address, Contract, xdr, scValToNative } from '@stellar/stellar-sdk';
 
 interface MessageWithIndex extends Message {
@@ -11,19 +11,22 @@ export async function getMessageCount() {
         new Contract(networks.testnet.contractId).getFootprint(),
     );
 
-    const messageCount = result.entries[0].val
-        .contractData()
-        .val()
-        .instance()
-        .storage()
-        ?.filter((item) => item.val().switch().name === 'scvU32');
+    const instance = contractData(result.entries[0].val).val;
+    if (instance.type !== 'scvContractInstance') {
+        throw new Error(`Expected a contract instance, got ${instance.type}`);
+    }
 
-    return messageCount![0].val().value() as number;
+    const messageCount = instance.instance.storage?.find((item) => item.val.type === 'scvU32');
+    if (messageCount?.val.type !== 'scvU32') {
+        throw new Error('Message count not found in contract instance storage');
+    }
+
+    return messageCount.val.u32;
 }
 
 export async function getWelcomeMessage(): Promise<Message> {
     const result = await rpc.getLedgerEntries(buildMessageLedgerKey(1));
-    return scValToNative(result.entries[0].val.contractData().val());
+    return scValToNative(contractData(result.entries[0].val).val);
 }
 
 export async function getAllMessages(): Promise<MessageWithIndex[]> {
@@ -47,8 +50,9 @@ export async function getAllMessages(): Promise<MessageWithIndex[]> {
         const chunk = ledgerKeysArray.slice(offset, offset + MAX_LEDGER_KEYS);
         const result = await rpc.getLedgerEntries(...chunk);
         for (const message of result.entries) {
-            const key = scValToNative(message.val.contractData().key())[1]; // scVal of the key is ['Message', 2]
-            const val = scValToNative(message.val.contractData().val()) as MessageWithIndex;
+            const entry = contractData(message.val);
+            const key = scValToNative(entry.key)[1]; // scVal of the key is ['Message', 2]
+            const val = scValToNative(entry.val) as MessageWithIndex;
             val.id = key;
             messages.push(val);
         }
@@ -57,12 +61,19 @@ export async function getAllMessages(): Promise<MessageWithIndex[]> {
     return messages;
 }
 
+function contractData(data: xdr.LedgerEntryData): xdr.ContractDataEntry {
+    if (data.type !== 'contractData') {
+        throw new Error(`Expected a contract data entry, got ${data.type}`);
+    }
+    return data.contractData;
+}
+
 function buildMessageLedgerKey(messageId: number) {
     const ledgerKey = xdr.LedgerKey.contractData(
         new xdr.LedgerKeyContractData({
             contract: new Address(networks.testnet.contractId).toScAddress(),
             key: xdr.ScVal.scvVec([xdr.ScVal.scvSymbol('Message'), xdr.ScVal.scvU32(messageId)]),
-            durability: xdr.ContractDataDurability.persistent(),
+            durability: xdr.ContractDataDurability.persistent,
         }),
     );
 

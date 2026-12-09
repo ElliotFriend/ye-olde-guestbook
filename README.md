@@ -54,10 +54,20 @@ browsing through the source code.
 
 This smart contract is also used to generate "bindings" that can be imported and
 used in the frontend code. The bindings are located in the
-`/packages/ye_olde_guestbook` directory. The bindings are auto-generated each
+`/packages/ye-olde-guestbook` directory. The bindings are auto-generated each
 time the `initialize.js` script is run (you can use `pnpm setup` for this), so
 the generated bindings are always going to be up-to-date with the deployed smart
 contract.
+
+The bindings are generated with the JavaScript Stellar SDK's `stellar-js
+generate` command, and then lightly tweaked by hand. If you regenerate them,
+make these changes again before you commit:
+
+- In `package.json`, set `typescript` to `^6.0.3` (matching the rest of the
+  repo), and remove the unused `buffer` dependency.
+- In `tsconfig.json`, add `"rootDir": "./src"`, which TypeScript 6 requires.
+- In `src/types.ts`, remove the unused `Address` import.
+- Run `pnpm format`, so the bindings match the rest of the codebase.
 
 ### Frontend
 

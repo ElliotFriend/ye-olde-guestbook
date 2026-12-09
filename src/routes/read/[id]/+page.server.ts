@@ -1,5 +1,5 @@
 import { error } from '@sveltejs/kit';
-import guestbook from '#lib/contracts/ye_olde_guestbook.js';
+import guestbook from '#lib/contracts/ye-olde-guestbook.js';
 
 import type { PageServerLoad } from './$types';
 

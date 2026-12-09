@@ -1,5 +1,5 @@
 <script lang="ts">
-    import type { Message } from 'ye_olde_guestbook';
+    import type { Message } from 'ye-olde-guestbook';
     import Identicon from '#lib/components/ui/Identicon.svelte';
     import StellarExpertLink from '#lib/components/ui/StellarExpertLink.svelte';
 
@@ -7,7 +7,7 @@
     import Check from '@lucide/svelte/icons/check';
     import X from '@lucide/svelte/icons/x';
 
-    import ye_olde_guestbook from '#lib/contracts/ye_olde_guestbook.js';
+    import ye_olde_guestbook from '#lib/contracts/ye-olde-guestbook.js';
     import { account } from '#lib/stellar/smartAccountClient.js';
     import { toaster } from '#lib/toaster.js';
     import { wallet } from '#lib/state/UserState.svelte.js';

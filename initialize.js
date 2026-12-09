@@ -87,10 +87,15 @@ function deployAll() {
     return wasmFiles().map(deploy);
 }
 
-function bind({ alias, id }) {
-    const packageDir = `${dirname}/packages/${alias}`;
+function bind(contract) {
+    // The SDK's generator names the package after the contract in kebab-case
+    // (`ye_olde_guestbook` becomes `ye-olde-guestbook`), so its directory
+    // follows suit.
+    const packageDir = `${dirname}/packages/${contract.alias.replaceAll('_', '-')}`;
 
-    exe(`stellar contract bindings typescript --id ${id} --output-dir ${packageDir} --overwrite`);
+    exe(
+        `pnpm exec stellar-js generate --contract-id ${contract.id} --rpc-url ${process.env.STELLAR_RPC_URL} --network-passphrase "${process.env.STELLAR_NETWORK_PASSPHRASE}" --contract-name ${contract.alias} --output-dir ${packageDir} --overwrite`,
+    );
 
     // The generated package.json only defines `build`. Adding `prepare` gets
     // the bindings compiled on a clean `pnpm install`, so `dist/` never has to
@@ -103,41 +108,31 @@ function bind({ alias, id }) {
     manifest.scripts = { ...manifest.scripts, prepare: 'tsc' };
     writeFileSync(manifestPath, `${JSON.stringify(manifest, null, 4)}\n`);
 
-    // Since the bindings are compiled on install, the compiled output doesn't
-    // belong in version control either.
-    const ignorePath = `${packageDir}/.gitignore`;
-    const ignored = readFileSync(ignorePath, 'utf8');
-    if (!ignored.split('\n').includes('dist/')) {
-        writeFileSync(ignorePath, `${ignored.trimEnd()}\ndist/\n`);
-    }
-
-    // The CLI writes a standalone package, but inside a workspace the root
-    // lockfile is the only one that matters.
-    rmSync(`${packageDir}/pnpm-lock.yaml`, { force: true });
+    return { ...contract, packageName: manifest.name };
 }
 
 function bindAll(contracts) {
-    contracts.forEach(bind);
+    return contracts.map(bind);
 }
 
-function importContract({ alias }) {
+function importContract({ packageName }) {
     const outputDir = `${dirname}/src/lib/contracts/`;
 
     mkdirSync(outputDir, { recursive: true });
 
     const importContent =
-        `import { Client, networks } from '${alias}';\n` +
+        `import { Client, networks } from '${packageName}';\n` +
         `import { PUBLIC_STELLAR_RPC_URL } from '$app/env/public';\n\n` +
         `export default new Client({\n` +
         `    ...networks.${process.env.STELLAR_NETWORK},\n` +
         `    rpcUrl: PUBLIC_STELLAR_RPC_URL,\n` +
         `});\n`;
 
-    const outputPath = `${outputDir}/${alias}.ts`;
+    const outputPath = `${outputDir}/${packageName}.ts`;
 
     writeFileSync(outputPath, importContent);
 
-    console.log(`Created import for ${alias}`);
+    console.log(`Created import for ${packageName}`);
 }
 
 function importAll(contracts) {
@@ -148,5 +143,5 @@ function importAll(contracts) {
 fundAll();
 buildAll();
 const deployed = deployAll();
-bindAll(deployed);
-importAll(deployed);
+const bound = bindAll(deployed);
+importAll(bound);

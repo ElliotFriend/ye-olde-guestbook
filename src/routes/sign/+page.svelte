@@ -9,7 +9,7 @@
     import { rpc } from '#lib/stellar/rpc.js';
     import { toaster } from '#lib/toaster.js';
     import { wallet } from '#lib/state/UserState.svelte.js';
-    import ye_olde_guestbook from '#lib/contracts/ye_olde_guestbook.js';
+    import ye_olde_guestbook from '#lib/contracts/ye-olde-guestbook.js';
     import { Api } from '@stellar/stellar-sdk/rpc';
 
     let messageTitle: string = $state('');
@@ -39,10 +39,13 @@
             // The relayer reports a hash rather than the invocation's return
             // value, so read the new message's id back from the network.
             const response = await rpc.pollTransaction(result.hash);
-            if (response.status !== Api.GetTransactionStatus.SUCCESS || !response.returnValue) {
-                throw new Error(`Transaction ${result.hash} did not return a value`);
+            if (
+                response.status !== Api.GetTransactionStatus.SUCCESS ||
+                response.returnValue?.type !== 'scvU32'
+            ) {
+                throw new Error(`Transaction ${result.hash} did not return a message id`);
             }
-            const messageId = response.returnValue.u32();
+            const messageId = response.returnValue.u32;
 
             toaster.success({
                 title: 'Success',

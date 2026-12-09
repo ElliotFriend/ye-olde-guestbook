@@ -1,7 +1,7 @@
 <script lang="ts">
     import { Dialog, Portal } from '@skeletonlabs/skeleton-svelte';
     import { account } from '#lib/stellar/smartAccountClient.js';
-    import { networks } from 'ye_olde_guestbook';
+    import { networks } from 'ye-olde-guestbook';
     import { toaster } from '#lib/toaster.js';
     import { PUBLIC_NATIVE_TOKEN_CONTRACT } from '$app/env/public';
 
