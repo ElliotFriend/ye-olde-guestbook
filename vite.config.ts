@@ -13,7 +13,6 @@ export default defineConfig({
         tailwindcss(),
         sveltekit({
             adapter: adapter(),
-            inspector: true,
         }),
     ],
 });
