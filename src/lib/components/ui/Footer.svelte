@@ -1,6 +1,6 @@
 <script lang="ts">
     import { networks } from 'ye-olde-guestbook';
-    import StellarExpertLink from './StellarExpertLink.svelte';
+    import StellarExpertLink from '#lib/components/ui/StellarExpertLink.svelte';
 </script>
 
 <footer class="flex-none bg-surface-100-900 p-6">

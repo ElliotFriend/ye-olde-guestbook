@@ -17,7 +17,7 @@
     import { PUBLIC_NATIVE_TOKEN_CONTRACT } from '$app/env/public';
     import Identicon from '#lib/components/ui/Identicon.svelte';
     import TruncatedAddress from '#lib/components/ui/TruncatedAddress.svelte';
-    import DonateButton from '#lib/components/ConnectButtons/DonateButton.svelte';
+    import DonateButton from './DonateButton.svelte';
 
     let balance: string = $state('0');
     let isFunding: boolean = $state(false);
