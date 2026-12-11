@@ -53,6 +53,21 @@ describe('createMlDsaCosigner', () => {
         await expect(cosign(input(null))).resolves.toEqual([]);
     });
 
+    it('zeroes the assertion PRF buffer on a passkey-only rule and still returns []', async () => {
+        const buffer = prfFilled(0x33).buffer;
+        const cosign = createMlDsaCosigner({
+            verifierAddress: VERIFIER,
+            getContextRule: async () => rule([p256]),
+        });
+        const assertion = {
+            clientExtensionResults: { prf: { results: { first: buffer } } },
+        } as unknown as CosignAuthEntryInput['assertion'];
+        await expect(
+            cosign({ authDigest: digest, contractId: CONTRACT, contextRuleIds: [0], assertion }),
+        ).resolves.toEqual([]);
+        expect([...new Uint8Array(buffer)].every((b) => b === 0)).toBe(true);
+    });
+
     it('ignores an ML-DSA signer on a different verifier', async () => {
         const foreign = await onChainSigner(0x11, CONTRACT, OTHER_VERIFIER);
         const cosign = createMlDsaCosigner({

@@ -50,7 +50,11 @@ export function createMlDsaCosigner(
         const onChain = rules
             .flatMap((rule) => rule.signers as ContractSigner[])
             .filter((signer) => isGuestbookMlDsaSigner(signer, deps.verifierAddress));
-        if (onChain.length === 0) return [];
+        if (onChain.length === 0) {
+            // Passkey-only rule: nothing to sign, but scrub the PRF output anyway.
+            prfOutputFrom(assertion)?.fill(0);
+            return [];
+        }
 
         const prf = prfOutputFrom(assertion);
         if (!prf) throw new PrfUnavailableError();

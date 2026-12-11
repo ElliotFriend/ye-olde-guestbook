@@ -135,12 +135,23 @@ describe('smart-account-kit cosignAuthEntry patch', () => {
             tag: 'External' as const,
             values: [GUESTBOOK_ID, Buffer.alloc(34, 4)] as const,
         };
+        const sigA = new Uint8Array([9, 9]);
+        const sigB = new Uint8Array([8]);
         const { run } = setup(async () => [
-            { signer: cosigner, signature: new Uint8Array([9, 9]) },
-            { signer: second, signature: new Uint8Array([8]) },
+            { signer: cosigner, signature: sigA },
+            { signer: second, signature: sigB },
         ]);
         const payload = decodePayload(await run());
         expect(payload.signers.size).toBe(3);
+        const sigFor = (fill: number) => {
+            const entry = [...payload.signers.entries()].find(
+                ([k]: [{ values: readonly unknown[] }, unknown]) =>
+                    Buffer.from(k.values[1] as Uint8Array).equals(Buffer.alloc(34, fill)),
+            );
+            return Buffer.from(entry![1] as Uint8Array);
+        };
+        expect(sigFor(2).equals(Buffer.from(sigA))).toBe(true);
+        expect(sigFor(4).equals(Buffer.from(sigB))).toBe(true);
         const keys = [...payload.signers.keys()].map((s: { values: readonly unknown[] }) =>
             Buffer.from(s.values[1] as Uint8Array).toString('hex'),
         );

@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { hash } from '@stellar/stellar-sdk';
 import { ml_dsa65 } from '@noble/post-quantum/ml-dsa.js';
 import type { ContractSigner } from 'smart-account-kit';
@@ -11,6 +11,25 @@ import {
     isGuestbookMlDsaSigner,
     keyDataFor,
 } from './mldsaSigner';
+
+// The real ml_dsa65 object is frozen, so it cannot be spied on. Wrap keygen
+// with the real implementation and record each returned secret key, so the
+// dispose test can look at the very bytes the signer holds.
+const recorded = vi.hoisted(() => ({ secretKeys: [] as Uint8Array[] }));
+vi.mock('@noble/post-quantum/ml-dsa.js', async (importOriginal) => {
+    const actual = await importOriginal<typeof import('@noble/post-quantum/ml-dsa.js')>();
+    return {
+        ...actual,
+        ml_dsa65: {
+            ...actual.ml_dsa65,
+            keygen: (seed?: Uint8Array) => {
+                const pair = actual.ml_dsa65.keygen(seed);
+                recorded.secretKeys.push(pair.secretKey);
+                return pair;
+            },
+        },
+    };
+});
 
 const VERIFIER = 'CAKWDRMB4A42QDSULDXX4CEIYL3ALWRFVMK2JD2U3D3CR4ZRD67M2YNK';
 const OTHER = 'CC7EKIHQP3TN4CARQDND6CEOY2UXLWWC2X5GHTD5NLAT7BG5GPZIOM3F';
@@ -69,7 +88,10 @@ describe('MlDsaSigner', () => {
 
     it('dispose zeros the secret key and blocks signing', () => {
         const s = MlDsaSigner.fromSeed(seed(), VERIFIER);
+        const secretKey = recorded.secretKeys.at(-1)!;
+        expect(secretKey.some((b) => b !== 0)).toBe(true);
         s.dispose();
-        expect(() => s.signAuthDigest(digest)).toThrow();
+        expect(secretKey.every((b) => b === 0)).toBe(true);
+        expect(() => s.signAuthDigest(digest)).toThrow(/disposed/);
     });
 });
