@@ -111,6 +111,9 @@ other developers doing the same migration.
 4. **A minimal recovery path**, presented as "one strategy, not the strategy":
    an ML-DSA-65 recovery key derived from a 24-word phrase shown once. It sits
    in its own rule, which can only call the account itself (signer management).
+   _(Spike, 2026-12-11: false as stated. `CallContract(<account>)` also
+   matches `execute`, and any rule that can add signers can take over the
+   account. See "Open questions".)_
 5. **A small ML-DSA verifier contract** lives in this repo, with tests and one
    shared testnet deployment whose address is in `.env.example`.
 6. **Documentation:** an in-repo case study written as the work happens, then a
@@ -263,8 +266,10 @@ and has no admin and no upgrade path.
   path. Its address goes in `.env.example` and `.env` as
   `PUBLIC_MLDSA_VERIFIER_ADDRESS`. `pnpm setup` keeps deploying only the
   guestbook (it used to deploy every wasm in the workspace with the guestbook's
-  constructor arguments). A testnet reset or archival means redeploying and
-  updating the address.
+  constructor arguments). If its TTL runs out, restore it at the same address
+  (redeploying would lock every account whose signers name the old one). Only
+  a testnet reset, which wipes the accounts too, means redeploying and updating
+  the address.
 
 ### Kit configuration
 
@@ -410,6 +415,10 @@ so a user is never upgraded without a recovery path.
   self-administration contexts (`add_signer`, `remove_signer`, `upgrade`) on
   `c514d35e…`;
 - `add_signer` still validates `key_data` through `batch_canonicalize_key`.
+
+_Answered (spike, 2026-12-11): yes to both. The rule also matches `execute`,
+though; see "Open questions". Malformed keys fail in our verifier through both
+`add_signer` and `batch_add_signer`._
 
 ### New user signup
 

@@ -91,19 +91,42 @@ Because it holds nothing and nobody controls it, one deployment can serve every
 copy of the guestbook, the same way the kit's WebAuthn verifier is shared. Ours
 is on testnet at `CDUXIYVWA5ZFXYEMM5Y6RKVGPN7EOWRB4NX65LRWPVR57BAWOKDLX43D`, and
 `.env.example` points there. Its instance and code were extended to the
-network's maximum lifetime, which runs out around June 2027. After that, or
-after a testnet reset, every ML-DSA signature fails until someone redeploys:
+network's maximum lifetime, which runs out around June 2027.
 
-```sh
-stellar contract build
-stellar contract deploy --wasm target/wasm32v1-none/release/mldsa_verifier.wasm \
-  --source <your identity> --network testnet
-```
+Every ML-DSA signer names the verifier by its address, so the address is what
+has to keep working. **Don't redeploy to fix an expired verifier.** After the
+upgrade, rule 0 needs the passkey _and_ an ML-DSA signature, and the recovery
+rule needs only ML-DSA, so an account whose verifier address is dead can't
+authorize anything, including replacing that signer. It's locked.
 
-There are no constructor arguments. Put the new address in
-`PUBLIC_MLDSA_VERIFIER_ADDRESS`. Accounts with ML-DSA signers name the verifier
-by address in each signer, so a redeployed verifier also means re-adding those
-signers.
+- **Its lifetime ran out (archived).** Archived entries aren't deleted. Anyone
+  can restore them at the same address, and extend them again:
+
+  ```sh
+  stellar contract restore --contract-id CDUXIYVWA5ZFXYEMM5Y6RKVGPN7EOWRB4NX65LRWPVR57BAWOKDLX43D \
+    --source-account <your identity> --network testnet
+  stellar contract restore --wasm target/wasm32v1-none/release/mldsa_verifier.wasm \
+    --source-account <your identity> --network testnet
+  ```
+
+  Recent RPC simulation may also restore archived entries on its own, for a
+  fee. We haven't tested either path yet, since nothing has expired.
+
+- **Testnet was reset.** Every account is gone too, so a fresh deployment is
+  fine, and nothing needs re-adding:
+
+  ```sh
+  stellar contract build
+  stellar contract deploy --wasm target/wasm32v1-none/release/mldsa_verifier.wasm \
+    --source <your identity> --network testnet
+  ```
+
+  There are no constructor arguments. Put the new address in
+  `PUBLIC_MLDSA_VERIFIER_ADDRESS`.
+
+On Mainnet, a verifier that's gone for good would lock every account that
+relies on it. That's a reason to keep a shared verifier alive (and to own its
+TTL) rather than an argument against sharing one.
 
 ### Tests
 
@@ -145,7 +168,7 @@ close to, but not byte for byte, what a real provider sends.
 | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------- | ------------------------------------------ | ----------- |
 | `verify` called directly (simulated)                                                                                                                                        | 3.32M            |                                            |             |
 | Guestbook write, passkey + ML-DSA-65 on rule 0 ([`539659ae…`](https://stellar.expert/explorer/testnet/tx/539659ae0179b53877d409db60ed637e4d0203db685b8c336af11cc45c03a7d7)) | 9.26M            | 7,344 bytes (6,224 of them the auth entry) | 0.0319 XLM  |
-| Admin call signed by the ML-DSA recovery key alone (add, remove, and upgrade)                                                                                               | 5.1M to 6.7M     | 6,396 to 7,056 bytes                       |             |
+| Admin call signed by the ML-DSA recovery key alone (add, remove, and upgrade)                                                                                               | 5.2M to 6.7M     | 6,396 to 7,056 bytes                       |             |
 
 For scale, the network allows 400M instructions per transaction, so the
 signatures are a small share of it. Size is the bigger change: an ML-DSA-65
@@ -178,6 +201,7 @@ went in as ordinary passkey-signed admin calls. The kit adds signers with
 `batch_add_signer`, and a malformed key failed inside our verifier
 (`Error(Contract, #1)` for a short key, `#3` for the wrong parameter byte),
 which shows the account checks every new key with `batch_canonicalize_key`.
+A plain `add_signer` call, simulated with the same bad keys, failed the same way.
 Kit login still works with two signers on rule 0.
 
 ### Signing with both keys needs no kit internals
