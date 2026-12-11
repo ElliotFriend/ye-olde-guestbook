@@ -239,6 +239,21 @@ fn uninstall_needs_only_auth() {
     client.uninstall(&r, &account);
 }
 
+#[test]
+fn uninstall_requires_the_account_auth() {
+    let env = Env::default();
+    let id = env.register(RecoveryScopePolicy, ());
+    let client = RecoveryScopePolicyClient::new(&env, &id);
+    let account = Address::generate(&env);
+    let r = rule(&env, &account, Vec::new(&env));
+    let result = client.try_uninstall(&r, &account);
+    assert!(
+        matches!(result, Err(Ok(e)) if e.is_type(soroban_sdk::xdr::ScErrorType::Context)
+            && e.is_code(soroban_sdk::xdr::ScErrorCode::InvalidAction)),
+        "{result:?}"
+    );
+}
+
 // TTL management.
 
 const MAX_ADVANCE: u32 = 2 * DAY_IN_LEDGERS;
