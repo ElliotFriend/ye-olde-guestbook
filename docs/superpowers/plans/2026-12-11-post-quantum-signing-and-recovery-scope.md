@@ -45,8 +45,22 @@ phases 3 and 4. Rotation stays designed-only.
   `/Users/elliotvoris/Dev/stellar/guestbook-recovery-scope`.
 - `scratchpad/` is git-excluded, so it exists only in the main checkout. Track B
   refers to it by absolute path: `/Users/elliotvoris/Dev/stellar/guestbook/scratchpad`.
-- Both tracks edit `.env.example` and `docs/post-quantum/README.md`, in
-  different sections. Whichever PR merges second rebases on the first.
+- **Track B setup:** `git worktree add ../guestbook-recovery-scope -b feat/post-quantum-recovery-scope feat/post-quantum`,
+  then `pnpm install` inside the worktree (it has no `node_modules`).
+- **One gate between the tracks:** the spike harness imports the _main
+  checkout's_ `node_modules/smart-account-kit`, which Track A patches and
+  reinstalls. Track B's live check (Task B3, Step 2) starts only after Task A4
+  is committed and installed, and Track A runs no `pnpm install` or
+  `pnpm add` while that check runs. The coordinator (not a subagent) enforces
+  this.
+- **Shared files.** Both tracks edit `.env.example`, `docs/post-quantum/README.md`,
+  and the spec, in different sections. Whichever PR merges second rebases on
+  the first. Only Track A edits `initialize.js`.
+- **The local `.env`** (main checkout only; it holds `PRIVATE_RELAYER_API_KEY`)
+  is edited only by the coordinator, never by a subagent: replace or append
+  single lines with `sed` or a heredoc, and never print the file. Track A's
+  values are listed in Task A6. Track B passes its policy address to scripts on
+  the command line.
 - Each track ends with a whole-branch review, then a PR body for Elliot (no
   push; Elliot pushes and opens the PRs).
 
@@ -61,10 +75,11 @@ phases 3 and 4. Rotation stays designed-only.
 - **Never write to the app's real guestbook.** Every guestbook call targets
   `DEV_GUESTBOOK=CCY5D57KH2FVFTT2V4UDGPIW6W62ALEPFD4IL364YT2UJPGEVTYCWF2Z`.
 - Spike harness files are shared by both tracks. Track A creates only new files
-  prefixed `phase2-` in `scratchpad/spike/` and never edits `state.json`,
-  `state.*.json`, or `kit-storage.json`. Track B uses `state.json` (the spike
-  wallet `CC23Y6VJ…`) and may append to `NOTES.md`; Track A appends to
-  `NOTES.md` only under its own `## Phase 2` heading.
+  prefixed `phase2-` in `scratchpad/spike/`, and never imports `kit.mjs` or
+  `file-storage.mjs` (both hard-code `state.json` and `kit-storage.json`, and
+  the kit writes storage on every signature). Track B uses `state.json` and
+  `kit-storage.json` (the spike wallet `CC23Y6VJ…`). Each track appends to
+  `NOTES.md` only under its own heading (`## Phase 2`, `## Phase 2.5`).
 - Account code: new wallets `c514d35ea67eaea9bfc1fb3327854c0c06111bc1ddebd4fe217c504c1004b9e1`,
   legacy `1b5f4534a76322da2ad7c745f6900857a6802b0ca79850c35a03561df997785a`.
   WebAuthn verifier stays `CC7EKIHQP3TN4CARQDND6CEOY2UXLWWC2X5GHTD5NLAT7BG5GPZIOM3F`.
@@ -81,7 +96,8 @@ phases 3 and 4. Rotation stays designed-only.
     32-byte contract ID; IKM is the 64-byte BIP-39 seed of a 24-word English
     phrase with an empty passphrase
 - **Secrets are never persisted or logged:** PRF output, seeds, secret keys, and
-  phrases. Zero seed and secret-key buffers after use (best effort in JS).
+  phrases. Zero seed and secret-key buffers after use (best effort in JS). The
+  test-only soft authenticator keeps its PRF secrets in memory too.
 - WebAuthn always uses `userVerification: "required"`.
 - Every app signing call passes `resolveContextRuleIds: () => [0]`; never rely
   on the kit's resolver.
@@ -107,7 +123,10 @@ phases 3 and 4. Rotation stays designed-only.
 2. **A passkey whose PRF output is missing or changed, on an account whose
    rule 0 already requires ML-DSA.** Expected: signing stops before anything is
    submitted, with "this passkey no longer produces your account key" (or a PRF
-   unavailable message), never a passkey-only submission. Tests: Task A5, and
+   unavailable message), never a passkey-only submission. The kit catches
+   signing errors and returns `{ success: false, error }`, with our error
+   wrapped as `error.cause`, so the copy only shows if the UI unwraps causes.
+   Tests: Task A5, Task A6 (`describeSigningError` on a wrapped error), and
    the testnet smoke in Task A7.
 3. **Existing `1b5f4534…` accounts and P-256-only `c514d35e…` accounts after the
    config switch.** Expected: login and signing work exactly as before; the hook
@@ -159,9 +178,10 @@ match`).
   - `class InvalidRecoveryPhraseError extends Error`
 
 - [ ] **Step 1: Set up Vitest.** `vitest.config.ts` uses the Node environment,
-      `include: ['src/**/*.test.ts']`, and resolves `#lib/*` to `src/lib/*` and
-      `.js` import specifiers to `.ts` sources. It doesn't load the SvelteKit
-      plugin. Add `"test": "vitest run"`. Run `pnpm test`; expected: "No test files
+      `include: ['src/**/*.test.ts']`, and resolves `#lib/*` to `src/lib/*`.
+      Vite already maps a TS file's `./x.js` imports to `x.ts`; add no blanket
+      `.js` rewrite, which would break imports from `node_modules`. It doesn't
+      load the SvelteKit plugin. Add `"test": "vitest run"`. Run `pnpm test`; expected: "No test files
       found" exit, no config errors.
 
 - [ ] **Step 2: Write the failing tests** in `derive.test.ts`. Expected values
@@ -256,7 +276,8 @@ match`).
     unchanged.
   - `prfOutputFrom(response: { clientExtensionResults?: unknown }): Uint8Array | null`:
     a copy of `clientExtensionResults.prf.results.first` when it is a 32-byte
-    `ArrayBuffer` or view, otherwise `null`.
+    `ArrayBuffer` or view, otherwise `null`. It zeroes the original buffer
+    after copying, so the response object no longer holds the secret.
 
 `@simplewebauthn/browser` 13 spreads `optionsJSON` into the `get()` and
 `create()` calls without converting `extensions`, so a `Uint8Array` salt reaches
@@ -266,8 +287,7 @@ the browser unchanged, and the raw `getClientExtensionResults()` comes back.
   - `registration adds the PRF salt and requires UV, keeping other options`
   - `authentication adds the PRF salt and requires UV, keeping allowCredentials and challenge`
   - `existing extensions are kept` (e.g. `credProps: true`)
-  - `prfOutputFrom returns a copy of a 32-byte result` (mutating the source
-    afterwards doesn't change it)
+  - `prfOutputFrom returns a copy of a 32-byte result and zeroes the original`
   - `prfOutputFrom returns null when prf is absent, enabled is false without results, or the result is not 32 bytes`
 
 - [ ] **Step 2: Run** `pnpm test`. Expected: FAIL.
@@ -311,22 +331,31 @@ the browser unchanged, and the raw `getClientExtensionResults()` comes back.
     in the deps object built by `signAuthEntryInternal`.
   - `dist/kit/webauthn-ops.js` `signAuthEntry`: right after the passkey signer
     is upserted, `await deps.cosignAuthEntry?.({ authDigest, contractId, contextRuleIds, assertion: authResponse })`
-    and upsert each result with `upsertAuthPayloadSigner(authPayload, signer, signature)`.
-    Hook errors propagate, so nothing is signed or submitted.
+    and upsert each result with `upsertAuthPayloadSigner(authPayload, signer, signature)`,
+    before `writeAuthPayload`. Hook errors propagate, so nothing is signed or
+    submitted.
+  - The patch comment notes one known limit: `multiSigners` calls
+    `signAuthEntry` once per passkey, so with two passkeys the hook runs twice,
+    and the second passkey's PRF derives a different key. The app has one
+    passkey per account, so this doesn't arise yet.
 
 - [ ] **Step 1: Write the failing tests** in `kitPatch.test.ts`. They call the
       patched `signAuthEntry` from `smart-account-kit-internal/kit/webauthn-ops.js`
       directly, with a fake `deps`: `requireWallet` returns
-      `{ wallet: {}, contractId }`; `options.signer` (a WebAuthn signer) and
+      `{ wallet: {}, contractId }`; `networkPassphrase`, `rpId`, and
+      `getCredentialId` are set; `options.signer` (a WebAuthn signer) and
       `options.authDigestScheme: 'preimage-v1'` are passed, so no RPC is needed;
       `webAuthn.startAuthentication` returns an assertion with a DER P-256
       signature from `node:crypto`; `storage.update` and `calculateExpiration` are
       stubs. The entry is a guestbook `write_message` auth entry for `contractId`.
+      Decode payloads with the kit's own `readAuthPayload` from
+      `smart-account-kit-internal/kit/auth-payload.js` (not `scValToNative`,
+      which turns signer keys into strings).
   - `calls cosignAuthEntry once with the digest the passkey signed` (equal to
     `computeEntryAuthDigest(passphrase, entry, expiration, [0], 'preimage-v1').authDigest`,
     plus the contract ID, `[0]`, and the assertion object)
   - `adds every cosigned signature to the auth payload alongside the passkey`
-    (decode the entry's signature with `scValToNative` and find both signer keys)
+    (both signer keys are in the decoded payload)
   - `without the hook the payload holds only the passkey signature`
   - `a throwing hook rejects signAuthEntry with the same error`
 
@@ -363,7 +392,9 @@ Otherwise take `prfOutputFrom(assertion)` (null: `PrfUnavailableError`),
 derive the seed for `contractId`, build the signer, zero the seed and the PRF
 copy, and find the on-chain signer whose key data equals `signer.keyData`
 (none: `MlDsaKeyMismatchError`). Sign `authDigest` and return the on-chain
-signer with the signature. Dispose the signer in a `finally`.
+signer with the signature. Dispose the signer in a `finally`. The doc comment
+notes that only the `/v1` key is derived, so a future rotation to `/v2` has to
+teach the cosigner the new label.
 
 - [ ] **Step 1: Write the failing tests** (rules from a stub `getContextRule`;
       the assertion's PRF result is chosen per test, and the expected key data
@@ -392,12 +423,20 @@ signer with the signature. Dispose the signer in a `finally`.
 **Files:**
 
 - Modify: `src/lib/stellar/smartAccountClient.ts`, `src/env.ts`, `.env.example`,
-  `src/lib/contracts/ye-olde-guestbook.ts`,
+  `src/lib/contracts/ye-olde-guestbook.ts`, `initialize.js` (the template that
+  regenerates `ye-olde-guestbook.ts`, so `pnpm setup` keeps the override; and
+  throw with a clear message when the wasm list filtered by
+  `DEPLOYED_CONTRACTS` is shorter than `DEPLOYED_CONTRACTS`, a PR #7 minor),
+  `src/lib/server/getLedgerEntries.ts`, `src/lib/components/ui/Footer.svelte`,
   `src/lib/components/GuestbookMessage.svelte`, `src/routes/sign/+page.svelte`,
   `src/lib/components/ConnectButtons/DonateButton.svelte`
-- Modify, not committed: the local `.env` (same keys as `.env.example`, plus
-  `PUBLIC_GUESTBOOK_CONTRACT_ID=<DEV_GUESTBOOK>`; leave every other line as it
-  is)
+- Create: `src/lib/stellar/smartAccountClient.test.ts` (only if
+  `describeSigningError` can be imported without `$app/*`; otherwise put it in
+  `src/lib/stellar/pq/errors.ts` and test it there)
+- Not a subagent's job: the coordinator updates the local `.env` after this
+  task (`PUBLIC_ACCOUNT_WASM_HASH`, `PUBLIC_LEGACY_ACCOUNT_WASM_HASH`, and
+  `PUBLIC_GUESTBOOK_CONTRACT_ID=<DEV_GUESTBOOK>`), per "Branches and parallel
+  execution"
 
 **Interfaces:**
 
@@ -407,6 +446,11 @@ signer with the signature. Dispose the signer in a `finally`.
   - `RULE_0: Pick<SignAndSubmitOptions, 'resolveContextRuleIds'>`
     (`{ resolveContextRuleIds: () => [0] }`)
   - `describeSigningError(err: unknown): { title: string; description: string } | null`
+    (walks `err` and its `.cause` chain, like `userDismissedPasskey`, because
+    the kit hands back our errors wrapped in a `SmartAccountError`)
+  - `GUESTBOOK_CONTRACT_ID: string`, exported from
+    `src/lib/contracts/ye-olde-guestbook.ts`: the one resolved ID, used by the
+    client, donations, `/read` (`getLedgerEntries.ts`), and the footer link
   - env vars: `PUBLIC_ACCOUNT_WASM_HASH` (now `c514d35e…`),
     `PUBLIC_LEGACY_ACCOUNT_WASM_HASH` (`1b5f4534…`),
     `PUBLIC_MLDSA_VERIFIER_ADDRESS` (already in `.env.example`, new in
@@ -419,19 +463,29 @@ both `[PUBLIC_ACCOUNT_WASM_HASH, PUBLIC_LEGACY_ACCOUNT_WASM_HASH]`; the
 existing WebAuthn verifier; `webAuthn: withPrf({ startRegistration, startAuthentication })`
 from `@simplewebauthn/browser`; `cosignAuthEntry: createMlDsaCosigner({ verifierAddress: PUBLIC_MLDSA_VERIFIER_ADDRESS, getContextRule: async (id) => (await account.rules.get(id)).result })`.
 Pass `RULE_0` to `signAndSubmit` (both call sites) and `transfer`. Donations
-go to the same guestbook ID the client uses. In each call site's `catch`,
-prefer `describeSigningError(err)` and fall back to the current message.
-`describeSigningError` returns `null` for anything that isn't one of the two
-new errors.
+go to `GUESTBOOK_CONTRACT_ID`. Each call site does `throw result.error`, so its
+`catch` (for `DonateButton.svelte`, the `toaster.promise` `error:` callback)
+prefers `describeSigningError(err)` and falls back to the current message.
+`describeSigningError` returns `null` unless one of the two new errors is
+somewhere in the cause chain.
 
-- [ ] **Step 1: Make the changes above.** Check how `defineEnvVars` in SvelteKit
-      3 declares an optional variable; if it can't, declare it and treat an empty
-      string as unset.
-- [ ] **Step 2: Run** `pnpm check && pnpm lint && pnpm test && pnpm build`.
+- [ ] **Step 1: Write the failing test** `describeSigningError finds our errors inside a SmartAccountError cause`
+      (wrap each error with the kit's exported `wrapError`, and check that an
+      unrelated `SmartAccountError` gives `null`). Run `pnpm test`; expected:
+      FAIL.
+- [ ] **Step 2: Make the changes above.** SvelteKit 3's `defineEnvVars` takes
+      a `schema` function that may return `undefined`; use it for
+      `PUBLIC_GUESTBOOK_CONTRACT_ID`, and treat an empty string as unset too.
+- [ ] **Step 3: Run** `pnpm check && pnpm lint && pnpm test && pnpm build`.
       Expected: all pass, with no new `svelte-check` warnings.
-- [ ] **Step 3: Run** `grep -rn "signAndSubmit\|\.transfer(" src`. Expected:
-      every call passes `RULE_0`.
-- [ ] **Step 4: Commit** `feat(pq): sign every app transaction with both signers when rule 0 has ML-DSA`
+- [ ] **Step 4: Run** `grep -rn "signAndSubmit\|\.transfer(" src` and
+      `grep -rn "networks\.testnet" src initialize.js`. Expected: every signing
+      call passes `RULE_0`, and `networks.testnet.contractId` appears only as
+      the fallback in `ye-olde-guestbook.ts` and its template. Don't run
+      `pnpm setup` to test `initialize.js`; extract the filter into a function
+      and run that alone if you want a check.
+- [ ] **Step 5: Commit** `fix(setup): fail when a contract to deploy wasn't built`
+      for the `initialize.js` guard, then `feat(pq): sign every app transaction with both signers when rule 0 has ML-DSA`
 
 ### Task A7: Testnet smoke test (scratchpad, not committed)
 
@@ -439,18 +493,21 @@ new errors.
 
 - Create: `scratchpad/spike/phase2-soft-authenticator.mjs`,
   `scratchpad/spike/phase2-smoke.test.ts`,
-  `scratchpad/spike/vitest.phase2.config.ts`, `scratchpad/spike/phase2-*.json`
-  (state and kit storage for a fresh wallet)
+  `scratchpad/spike/vitest.phase2.config.ts`, `scratchpad/spike/phase2-state.json`
+  (public IDs only)
 - Modify: `scratchpad/spike/NOTES.md` (append `## Phase 2`)
 
 **Interfaces:**
 
 - Consumes: the patched kit, `withPrf`, `createMlDsaCosigner`,
   `deriveSigningSeed`, `MlDsaSigner`, and `RULE_0`'s shape; from the spike,
-  `env.mjs`, `relay-proxy.mjs`, and `file-storage.mjs`.
+  `env.mjs` and `relay-proxy.mjs` only. Kit storage is the kit's
+  `MemoryStorage`, one instance shared by every kit in the run (so the step 6
+  kit can connect despite the indexer's `missing_birth` problem). Never import
+  `kit.mjs` or `file-storage.mjs`.
 
 `phase2-soft-authenticator.mjs` extends the spike's `SoftAuthenticator` with
-PRF: a random 32-byte secret per credential, and when
+PRF: a random 32-byte secret per credential, held in memory only, and when
 `extensions.prf.eval.first` is present, `clientExtensionResults.prf.results.first`
 is `HMAC-SHA-256(secret, SHA-256("WebAuthn PRF" || 0x00 || salt))` (the
 browser's salt pre-hash, then hmac-secret), at both create and get. A `swapPrfSecret(credentialId)` helper
@@ -475,10 +532,12 @@ long timeouts.
      `signAndSubmitAdmin` with `resolveContextRuleIds: () => [0]` succeeds,
      proving the hook covers account mutations
   6. **passkey alone:** with a kit that has no `cosignAuthEntry`, the same
-     write fails simulation with `Error(Auth, InvalidAction)` (or the
-     closest auth error), and nothing is submitted
-  7. **changed PRF:** after `swapPrfSecret`, `signAndSubmit` rejects with
-     `MlDsaKeyMismatchError` before submission
+     write returns `success: false`, with an auth error in simulation
+     (`Error(Auth, InvalidAction)` or the closest), and no transaction hash
+  7. **changed PRF:** after `swapPrfSecret`, `signAndSubmit` returns
+     `success: false` with an `MlDsaKeyMismatchError` in `result.error`'s cause
+     chain, and no transaction hash. The kit returns errors rather than
+     throwing them, so assert on the result.
 - [ ] **Step 2: Run** `pnpm exec vitest run -c scratchpad/spike/vitest.phase2.config.ts`.
       Expected: all steps pass. Steps 1 to 5 are on-chain, so on a rerun, start
       from a fresh wallet rather than repeating them.
@@ -495,7 +554,8 @@ long timeouts.
   before phase 2 existed, if it still reads wrong)
 - Modify, not committed: `scratchpad/spike/kit-feedback.md` (item 2: the hook's
   shape and that it covers mutations), `scratchpad/spike/FOLLOWUPS.md` (check off
-  what this track closed)
+  what this track closed, including the verifier `.is_err()` item, which PR #7
+  already fixed: its verify-failure tests assert `Err(host_trap())`)
 
 - [ ] **Step 1: Write the sections.** "Key derivation": the constants, why the
       contract ID is bound, the fixed HKDF salt, hedged signing, the FIPS 204
@@ -506,14 +566,24 @@ long timeouts.
 - [ ] **Step 2: Run** `pnpm lint`. Expected: PASS.
 - [ ] **Step 3: Commit** `docs(post-quantum): document key derivation and dual signing`
 - [ ] **Step 4: Hand-off.** Write the PR body (repo template if any, otherwise
-      What, Why, Known limitations) ending with this checklist for Elliot. It needs
-      a real browser and real passkeys, run with `pnpm dev` and the dev guestbook
-      in `.env`:
+      What, Why, Known limitations). Known limitations must say:
+  - Dual signing is proven only with the software authenticator. No real
+    provider signs with both keys until phase 3 adds the ML-DSA signer to a
+    real account.
+  - `PUBLIC_LEGACY_ACCOUNT_WASM_HASH` and `PUBLIC_MLDSA_VERIFIER_ADDRESS` are
+    new required build-time variables, so any Vercel deployment needs them
+    set before it builds this branch.
+  - The `multiSigners` limit from the patch comment.
+
+  End the body with this checklist for Elliot. It needs a real browser and
+  real passkeys, run with `pnpm dev --force` once (to drop Vite's cached copy
+  of the unpatched kit) and the dev guestbook in `.env`:
   - [ ] Sign up with a new passkey in 1Password and in Google Password
         Manager (or iCloud Keychain): signup completes, and the prompt looks
         normal.
   - [ ] Post a message and donate from that account: both succeed (passkey
-        only, since rule 0 has no ML-DSA signer yet).
+        only, since rule 0 has no ML-DSA signer yet), and the message shows up
+        on `/read`, which now lists the dev guestbook.
   - [ ] Log out and log back in with an existing `1b5f4534…` account, then post
         a message: works as before.
   - [ ] Optional: try one provider without PRF (Bitwarden or Dashlane), and
@@ -546,8 +616,12 @@ long timeouts.
     comment says so and names the upstream file
     (`packages/accounts/src/smart_account/storage.rs` at tag `v0.8.0`).
   - `lib.rs`:
-    - `#[contracterror] pub enum RecoveryScopeError { NotAccountCall = 1, FunctionNotAllowed = 2, SignersMissing = 3, RuleHasNoSigners = 4, WrongRuleType = 5 }`
-    - `pub const ALLOWED_FUNCTIONS: [&str; 3] = ["add_signer", "remove_signer", "batch_add_signer"]`
+    - `#[contracterror] pub enum RecoveryScopeError { NotAccountCall = 4001, FunctionNotAllowed = 4002, SignersMissing = 4003, RuleHasNoSigners = 4004, WrongRuleType = 4005 }`
+      (a range clear of the verifier's 1 to 5 and OZ's 3000s, so simulation
+      errors are unambiguous)
+    - `pub const ALLOWED_FUNCTIONS: [&str; 3] = ["add_signer", "remove_signer", "batch_add_signer"]`,
+      compared through `Symbol::new` (names over 9 characters can't use
+      `symbol_short!`)
     - `__constructor(e: Env)`: extends the instance and code TTL to the maximum
     - `enforce(e: Env, context: Context, authenticated_signers: Vec<Signer>, context_rule: ContextRule, smart_account: Address)`
     - `install(e: Env, install_params: Val, context_rule: ContextRule, smart_account: Address)`
@@ -630,48 +704,42 @@ holds `External(test_verifier, "owner")`. Under `mock_all_auths`, add rule 1,
 Then clear mocked auths (`env.set_auths(&[])`) and drive `__check_auth` with
 `env.try_invoke_contract_check_auth` and an `AuthPayload` (mirror it as a
 test-only `contracttype`: `signers: Map<Signer, Bytes>`, `context_rule_ids: Vec<u32>`).
+Create these tests' `Env` with snapshot capture off
+(`EnvTestConfig { capture_snapshot_at_drop: false }`): each snapshot carries
+the 48 KB account wasm, about 117 KB of JSON per test.
+
+The review's proof of concept (soroban-sdk 30, this exact wasm) already
+showed what the host returns: the policy's code surfaces as
+`Err(Ok(Error(Contract, #400x)))`, the policy's `require_auth` on the account
+works inside `__check_auth`, and without the signer-count check an empty
+signer map passes. Assert exact codes.
 
 - [ ] **Step 1: Write the failing tests:**
   - `account_wasm_fixture_is_c514d35e` (sha256 of the included bytes equals
     `c514d35ea67eaea9bfc1fb3327854c0c06111bc1ddebd4fe217c504c1004b9e1`)
   - `recovery_key_can_add_and_remove_signers` (`add_signer`, `remove_signer`,
     and `batch_add_signer` contexts on the account, rule 1: `Ok`)
-  - `recovery_key_cannot_execute` and `recovery_key_cannot_upgrade` (`Err`)
+  - `recovery_key_cannot_execute` and `recovery_key_cannot_upgrade`
+    (`FunctionNotAllowed`)
   - `recovery_rule_without_signatures_is_rejected` (empty signer map, rule 1,
-    `add_signer`: `Err`). This is Review Focus item 1.
+    `add_signer`: `SignersMissing`). This is Review Focus item 1.
+  - `recovery_rule_emptied_of_signers_rejects_empty_payload`: the recovery key
+    removes itself from rule 1 (allowed, since OZ accepts a rule with a policy
+    and no signers), then an empty signer map under rule 1 gets
+    `RuleHasNoSigners`
   - `owner_rule_is_not_scoped` (rule 0 with the owner signature can authorize
     `execute`: `Ok`)
-  - `installing_on_a_default_rule_fails` (adding a `Default` rule with the
-    policy: `Err`)
-
-  For each `Err`, assert the policy's error code when the host surfaces it, and
-  leave a comment saying which error the host actually returns.
+  - `installing_on_a_default_rule_fails` (`add_context_rule` with a `Default`
+    rule and the policy: `WrongRuleType`)
+  - `add_policy_to_default_rule_fails` (`add_policy(0, policy, ())`:
+    `WrongRuleType`, the other install path)
 
 - [ ] **Step 2: Run** `cargo test -p recovery-scope-policy`. Expected: the new
       tests FAIL until the module is wired in, then PASS. If a test passes before
       its assertion should hold, fix the test first.
 - [ ] **Step 3: Commit** `test(recovery-scope-policy): exercise the policy through the real c514 account`
 
-### Task B3: PR #7 review minors
-
-**Files:**
-
-- Modify: `contracts/mldsa_verifier/src/test.rs`, `initialize.js`
-
-- [ ] **Step 1:** In the verifier's verify-failure tests, replace `.is_err()`
-      with a match on `Err(Err(_))` (a host error), so a regression into an early
-      contract error fails the test.
-- [ ] **Step 2:** In `initialize.js`, throw with a clear message when the wasm
-      list filtered by `DEPLOYED_CONTRACTS` is shorter than `DEPLOYED_CONTRACTS`.
-      Check the filter still selects only `ye_olde_guestbook` now that the
-      workspace builds a third wasm. Don't run `pnpm setup` (Global Constraints);
-      test the filter logic by reading it, or by extracting it into a function and
-      running that alone.
-- [ ] **Step 3: Run** `cargo test --workspace`. Expected: PASS.
-- [ ] **Step 4: Commit** `test(verifier): require host errors on verify failures`
-      and `fix(setup): fail when a contract to deploy wasn't built`
-
-### Task B4: Shared testnet deployment, live check, and docs
+### Task B3: Shared testnet deployment, live check, and docs
 
 **Files:**
 
@@ -681,13 +749,16 @@ test-only `contracttype`: `signers: Map<Signer, Bytes>`, `context_rule_ids: Vec<
   `### The scope policy` subsection under "Recovery (one strategy)"),
   `docs/superpowers/specs/2026-12-10-post-quantum-smart-accounts-design.md`
   ("Stage 1" bullets: the signer-count check and the install checks)
-- Modify, not committed: local `.env` (the same line), `scratchpad/spike/NOTES.md`
-  (append `## Phase 2.5`)
+- Modify, not committed: `scratchpad/spike/NOTES.md` (append `## Phase 2.5`).
+  The coordinator, not the subagent, adds the address line to the local `.env`.
 - Create, not committed: `scratchpad/spike/phase25-scope-check.mjs`
 
 - [ ] **Step 1: Deploy** with `stellar contract deploy --wasm target/wasm32v1-none/release/recovery_scope_policy.wasm --source pq-deployer --network testnet --config-dir /Users/elliotvoris/Dev/stellar/guestbook/scratchpad/stellar-config`.
       Record the wasm hash, the address, and the tx hashes in `NOTES.md`.
-- [ ] **Step 2: Live check** on the spike wallet `CC23Y6VJ…` (`state.json`;
+- [ ] **Step 2: Live check.** Wait for the coordinator's go-ahead (the gate in
+      "Branches and parallel execution"). Run from the main checkout's
+      `scratchpad/spike/`, passing the policy address on the command line. Use
+      the spike wallet `CC23Y6VJ…` (`state.json`;
       run with `PUBLIC_MLDSA_VERIFIER_ADDRESS=CDUXIYVWA5ZFXYEMM5Y6RKVGPN7EOWRB4NX65LRWPVR57BAWOKDLX43D`,
       because that wallet uses the old verifier). Reuse `step6-recovery.mjs`'s
       hand-built `AuthPayload` route with the recovery key alone, under rule 1:
@@ -695,8 +766,11 @@ test-only `contracttype`: `signers: Map<Signer, Bytes>`, `context_rule_ids: Vec<
   2. `add_signer(0, <throwaway ML-DSA>)` succeeds, then `remove_signer` of it
      succeeds
   3. `execute(DEV_GUESTBOOK, write_message, …)` under rule 1 fails simulation
-  4. `add_signer` under rule 1 with an empty signer map fails simulation
-  5. `update_context_rule_name(1, …)` under rule 1 fails simulation
+     with `Error(Contract, #4002)`
+  4. `add_signer` under rule 1 with an empty signer map fails simulation with
+     `#4003`
+  5. `update_context_rule_name(1, …)` under rule 1 fails simulation with
+     `#4002`
 
   Record each hash or error in `NOTES.md`.
 
