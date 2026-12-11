@@ -246,7 +246,10 @@ Some choices worth knowing about:
 - **Secrets are zeroed** as soon as they're spent: the PRF output after the
   seed is derived, the seed right after key generation, and the secret key
   when the signer is disposed, including when the derived key doesn't match the
-  account. This is best effort in JavaScript.
+  account. The one exception is PRF output in signup and login responses
+  (`rawResponse` from `createWallet` and `connectWallet`), which we don't zero;
+  it isn't logged or persisted and is left to garbage collection. This is best
+  effort in JavaScript.
 
 > [!WARNING]
 > FIPS 204 expects an ML-DSA seed to come from an approved random bit
@@ -309,8 +312,10 @@ nothing was submitted.
 
 The patch has one known limit: `multiSigners` calls `signAuthEntry` once per
 passkey, so with two passkeys on an account the hook would run twice, and the
-second passkey's PRF output would derive a different key. The guestbook has one
-passkey per account, so this doesn't arise.
+second passkey's PRF output would derive a different key. In that case the cosigner
+throws `MlDsaKeyMismatchError`, so the operation fails closed rather than
+submitting a bad signature. The guestbook has one passkey per account, so this
+doesn't arise.
 
 ## New-user flow
 
