@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { PRF_SALT } from './derive';
-import { prfOutputFrom, withPrf, type WebAuthnFns } from './prf';
+import { prfOutputFrom, registrationPrfFrom, withPrf, type WebAuthnFns } from './prf';
 
 type Sent = {
     useAutoRegister?: boolean;
@@ -29,6 +29,8 @@ function recordingBase() {
     return { base, calls };
 }
 
+const on = { requestPrfOnGet: async () => true };
+
 describe('withPrf', () => {
     it('registration adds the PRF salt and requires UV, keeping other options', async () => {
         const { base, calls } = recordingBase();
@@ -37,7 +39,7 @@ describe('withPrf', () => {
             rp: { name: 'x' },
             authenticatorSelection: { residentKey: 'required', userVerification: 'preferred' },
         };
-        await withPrf(base).startRegistration({ optionsJSON, useAutoRegister: true } as never);
+        await withPrf(base, on).startRegistration({ optionsJSON, useAutoRegister: true } as never);
         const sent = calls.reg[0] as Sent;
         expect(sent.useAutoRegister).toBe(true);
         expect(sent.optionsJSON.challenge).toBe('abc');
@@ -58,7 +60,7 @@ describe('withPrf', () => {
             allowCredentials: [{ id: 'cred', type: 'public-key' }],
             userVerification: 'discouraged',
         };
-        await withPrf(base).startAuthentication({ optionsJSON } as never);
+        await withPrf(base, on).startAuthentication({ optionsJSON } as never);
         const sent = (calls.auth[0] as Sent).optionsJSON;
         expect(sent.challenge).toBe('abc');
         expect(sent.allowCredentials).toEqual([{ id: 'cred', type: 'public-key' }]);
@@ -69,12 +71,72 @@ describe('withPrf', () => {
 
     it('existing extensions are kept', async () => {
         const { base, calls } = recordingBase();
-        await withPrf(base).startAuthentication({
+        await withPrf(base, on).startAuthentication({
             optionsJSON: { challenge: 'c', extensions: { credProps: true } },
         } as never);
         const ext = (calls.auth[0] as Sent).optionsJSON.extensions;
         expect(ext.credProps).toBe(true);
         expect(ext.prf.eval.first).toEqual(PRF_SALT);
+    });
+});
+
+describe('withPrf requestPrfOnGet', () => {
+    const optionsJSON = () => ({ challenge: 'c', userVerification: 'discouraged' });
+    const authSent = async (requestPrfOnGet: () => Promise<boolean>) => {
+        const { base, calls } = recordingBase();
+        await withPrf(base, { requestPrfOnGet }).startAuthentication({
+            optionsJSON: optionsJSON(),
+        } as never);
+        return (calls.auth[0] as Sent).optionsJSON;
+    };
+
+    it('startAuthentication omits prf when requestPrfOnGet is false', async () => {
+        const sent = await authSent(async () => false);
+        expect(sent.extensions).toBeUndefined();
+    });
+
+    it('startAuthentication adds prf when requestPrfOnGet is true', async () => {
+        const sent = await authSent(async () => true);
+        expect(sent.extensions.prf.eval.first).toEqual(PRF_SALT);
+    });
+
+    it('startAuthentication adds prf when requestPrfOnGet throws', async () => {
+        const sent = await authSent(async () => {
+            throw new Error('rpc down');
+        });
+        expect(sent.extensions.prf.eval.first).toEqual(PRF_SALT);
+    });
+
+    it('startAuthentication always requires user verification', async () => {
+        expect((await authSent(async () => false)).userVerification).toBe('required');
+        expect((await authSent(async () => true)).userVerification).toBe('required');
+    });
+});
+
+describe('registrationPrfFrom', () => {
+    it('returns enabled and a copy of the output, and zeroes the response', () => {
+        const buf = new Uint8Array(32).fill(9).buffer;
+        const r = registrationPrfFrom({
+            clientExtensionResults: { prf: { enabled: true, results: { first: buf } } },
+        });
+        expect(r.enabled).toBe(true);
+        expect(r.output).toEqual(new Uint8Array(32).fill(9));
+        expect(new Uint8Array(buf)).toEqual(new Uint8Array(32));
+    });
+
+    it('returns enabled with null output when only prf.enabled is set', () => {
+        expect(registrationPrfFrom({ clientExtensionResults: { prf: { enabled: true } } })).toEqual({
+            enabled: true,
+            output: null,
+        });
+    });
+
+    it('returns not enabled when prf is absent', () => {
+        expect(registrationPrfFrom({})).toEqual({ enabled: false, output: null });
+        expect(registrationPrfFrom({ clientExtensionResults: {} })).toEqual({
+            enabled: false,
+            output: null,
+        });
     });
 });
 

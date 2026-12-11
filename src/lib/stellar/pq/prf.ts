@@ -1,6 +1,7 @@
 // WebAuthn PRF plumbing. withPrf wraps the passkey ceremony functions handed to
-// the kit so every create and get asks for the PRF output over PRF_SALT with
-// user verification required. prfOutputFrom pulls the 32-byte result out of an
+// the kit: every create asks for the PRF output over PRF_SALT, and a get asks
+// only when the account needs it (some authenticators fail a get that carries
+// prf.eval). User verification is always required. prfOutputFrom pulls the 32-byte result out of an
 // assertion, copies it, and zeroes the original so the response no longer
 // holds the secret. Providers that ignore PRF yield null, never an error.
 import type { SmartAccountConfig } from 'smart-account-kit';
@@ -18,12 +19,15 @@ function prfExtensions(existing: unknown): Record<string, unknown> {
     return { ...base, prf: { eval: { first: PRF_SALT } } };
 }
 
-export function withPrf(base: WebAuthnFns): WebAuthnFns {
+export function withPrf(
+    base: WebAuthnFns,
+    options: { requestPrfOnGet: () => Promise<boolean> },
+): WebAuthnFns {
     return {
-        startRegistration: (options) => {
-            const o = options.optionsJSON;
+        startRegistration: (opts) => {
+            const o = opts.optionsJSON;
             return base.startRegistration({
-                ...options,
+                ...opts,
                 optionsJSON: {
                     ...o,
                     authenticatorSelection: {
@@ -34,18 +38,38 @@ export function withPrf(base: WebAuthnFns): WebAuthnFns {
                 } as typeof o,
             });
         },
-        startAuthentication: (options) => {
-            const o = options.optionsJSON;
+        startAuthentication: async (opts) => {
+            const o = opts.optionsJSON;
+            // If requestPrfOnGet throws, ask for PRF anyway so signing keeps working.
+            // The kit reads rule 0 here and the cosigner reads it again after the
+            // assertion. If another tab finishes setup in between, the cosigner
+            // throws PrfUnavailableError and nothing is submitted; a retry works.
+            const wantPrf = await options.requestPrfOnGet().catch(() => true);
             return base.startAuthentication({
-                ...options,
+                ...opts,
                 optionsJSON: {
                     ...o,
                     userVerification: 'required',
-                    extensions: prfExtensions(o.extensions),
+                    ...(wantPrf ? { extensions: prfExtensions(o.extensions) } : {}),
                 } as typeof o,
             });
         },
     };
+}
+
+/**
+ * Read the PRF result of a registration. `enabled` is true when the provider
+ * reports PRF support or already returned output. The caller owns `output`
+ * and must zero it.
+ */
+export function registrationPrfFrom(response: { clientExtensionResults?: unknown }): {
+    enabled: boolean;
+    output: Uint8Array | null;
+} {
+    const prf = (response.clientExtensionResults as
+        { prf?: { enabled?: unknown; results?: { first?: unknown } } } | undefined)?.prf;
+    const enabled = prf?.enabled === true || prf?.results?.first != null;
+    return { enabled, output: prfOutputFrom(response) };
 }
 
 export function prfOutputFrom(response: { clientExtensionResults?: unknown }): Uint8Array | null {

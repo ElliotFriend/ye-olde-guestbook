@@ -15,11 +15,12 @@ import {
     WalletOwnershipError,
     WalletProvenanceError,
 } from 'smart-account-kit';
-import type { SignAndSubmitOptions } from 'smart-account-kit';
+import type { ContextRule, SignAndSubmitOptions } from 'smart-account-kit';
 import { startAuthentication, startRegistration } from '@simplewebauthn/browser';
 import { browser } from '$app/env';
 import { rpc } from '#lib/stellar/rpc.js';
 import { withPrf } from '#lib/stellar/pq/prf.js';
+import { isGuestbookMlDsaSigner } from '#lib/stellar/pq/mldsaSigner.js';
 import { createMlDsaCosigner } from '#lib/stellar/pq/cosigner.js';
 import { assertKitPatched } from '#lib/stellar/pq/kitPatched.js';
 
@@ -39,6 +40,14 @@ const cosignAuthEntry = createMlDsaCosigner({
     verifierAddress: PUBLIC_MLDSA_VERIFIER_ADDRESS,
     getContextRule: async (id) => (await account.rules.get(id)).result,
 });
+
+/** True when rule 0 holds a guestbook ML-DSA signer. */
+function rule0HasGuestbookMlDsa(rule: ContextRule): boolean {
+    return rule.signers.some((s) => isGuestbookMlDsaSigner(s, PUBLIC_MLDSA_VERIFIER_ADDRESS));
+}
+
+/** The unwrapped ceremony functions, for `runPrfCeremony`. */
+export const webAuthnFns = { startRegistration, startAuthentication };
 
 /**
  * How many ledgers a signed auth entry stays valid (about five minutes). Setup
@@ -61,8 +70,15 @@ export const account: SmartAccountKit = new SmartAccountKit({
     // code and keep working.
     acceptedWasmHashes: [PUBLIC_ACCOUNT_WASM_HASH, PUBLIC_LEGACY_ACCOUNT_WASM_HASH],
     acceptedBirthWasmHashes: [PUBLIC_ACCOUNT_WASM_HASH, PUBLIC_LEGACY_ACCOUNT_WASM_HASH],
-    // Ask every passkey ceremony for the PRF output the ML-DSA key derives from.
-    webAuthn: withPrf({ startRegistration, startAuthentication }),
+    // Creating a passkey always asks for PRF. A login asks only when rule 0
+    // holds an ML-DSA signer, since some authenticators fail a get with PRF.
+    webAuthn: withPrf(webAuthnFns, {
+        requestPrfOnGet: async () => {
+            const id = account.contractId;
+            if (!id) return false;
+            return rule0HasGuestbookMlDsa((await account.rules.get(0)).result);
+        },
+    }),
     // Cosign with the ML-DSA key when rule 0 holds a guestbook ML-DSA signer.
     cosignAuthEntry,
     webauthnVerifierAddress: PUBLIC_WEBAUTHN_VERIFIER_ADDRESS,
