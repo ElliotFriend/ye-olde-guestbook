@@ -315,8 +315,14 @@ v0.8.0 policies (`spending_limit`, `simple_threshold`, and
 - **Install checks (added 2026-12-11):** `install` requires a `CallContract`
   rule for the installing account and at least one signer, and ignores its
   install parameter (clients pass `()`). Error codes are 4001 through 4005.
-- **Honest about its gap:** it blocks the one-step drain through `execute`,
-  but not the two-step takeover (add your own key to rule 0, then act). Its
+- **Honest about its gap:** it stops the recovery rule from directly calling
+  `execute`, `upgrade`, or rule and policy management, but it does not stop
+  a takeover. With only the recovery key, a helper contract can call
+  `add_signer(0, evil)` and `remove_signer(0, owner)` (both allowed, each
+  authorized by the recovery key) and then `execute` as `evil` under rule 0.
+  Each account call is checked against the rules as they stand at that moment,
+  so this succeeds atomically in one transaction, with no window for the
+  owner. The recovery phrase is full, immediate control of the account. Its
   doc comment, the case study, and the settings page copy say so.
 - **Timing:** it must be ready before phase 3, because the upgrade flow is
   where recovery rules first reach real accounts. No account ever gets an
@@ -334,6 +340,11 @@ be its own successful transaction. The likely shape, modeled on OZ's
   `enforce` allows a call only if it matches a queued change older than the
   delay and not cancelled (and passes the stage 1 allowlist);
 - the owner cancels through rule 0, with passkey and ML-DSA as usual.
+
+This stage is the real mitigation, and its design must ensure that queueing
+and executing a recovery cannot happen in one transaction (for example, a
+helper contract must not be able to queue and finish in a single call), or it
+gives no delay at all.
 
 Moving accounts from stage 1 to stage 2 is itself a rule change signed under
 rule 0, which the case study uses as another agility example. Open for phase

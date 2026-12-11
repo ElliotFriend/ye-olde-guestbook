@@ -3,18 +3,26 @@
 //! A policy (`enforce`, `install`, and `uninstall`, as OpenZeppelin's policy
 //! interface defines them) that limits a context rule to signer management on
 //! the account itself: `add_signer`, `remove_signer`, and `batch_add_signer`.
-//! It is meant for a recovery rule, so a recovery key can rotate signers but
-//! can't call `execute`, `upgrade`, or anything on another contract.
+//! It is meant for a recovery rule, so a recovery key can't directly call
+//! `execute`, `upgrade`, the context-rule and policy functions, or anything on
+//! another contract.
 //!
 //! It stores nothing, with no admin and no upgrade path, so one deployment can
 //! serve any number of accounts.
 //!
 //! ## What it doesn't stop
 //!
-//! This blocks the one-step drain through `execute`. It does not block a
-//! two-step takeover: the recovery key can add its own signer to rule 0 and
-//! then act as that signer. The recovery phrase is still full control of the
-//! account.
+//! This policy does not protect the account from a stolen recovery key. With
+//! only that key, an attacker can deploy a helper contract whose single call
+//! does `add_signer(0, evil)` and `remove_signer(0, owner)` (both allowed here,
+//! each authorized by the recovery key) and then `execute` as `evil` under
+//! rule 0. Every account call is checked against the rules as they stand at that
+//! moment, so all of it succeeds in one transaction, with no window for the
+//! owner. The recovery phrase is full, immediate control of the account. What
+//! this policy does achieve: the recovery rule can't itself call `execute`,
+//! `upgrade`, or rule and policy management, and every recovery signer must
+//! sign. The real mitigation is a delayed-recovery policy, which must make
+//! queueing and executing a recovery impossible in one transaction.
 //!
 //! ## Why it checks signers
 //!
@@ -31,7 +39,13 @@
 //!
 //! The constructor extends the instance and code to the network's maximum TTL,
 //! and every function tops them back up once they've dropped more than a day
-//! below it, as the ML-DSA verifier does.
+//! below it, as the ML-DSA verifier does. The policy runs rarely (install,
+//! remove, and recovery), so that top-up won't keep it live on its own;
+//! extending its TTL periodically is the operator's job. If it is archived,
+//! a rule pointing at it isn't dead: since protocol 23 a transaction whose
+//! footprint includes the archived entries restores them (simulation adds the
+//! restore), at a higher cost. Restore it rather than redeploying, which would
+//! change the address.
 
 #![no_std]
 

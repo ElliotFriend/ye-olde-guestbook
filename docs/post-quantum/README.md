@@ -356,13 +356,21 @@ installing account (`#4005` otherwise) and must have at least one signer
 verifier it stores nothing and has no admin, and its constructor and every
 call keep its lifetime topped up.
 
-**What it doesn't stop.** It blocks the one-step drain through `execute`. It
-does not block the two-step takeover: the recovery key can still add its own
-signer to rule 0 and then act as that signer. The recovery phrase is still full
-control of the account, and the guestbook must say so wherever it shows the
-phrase (that UI arrives with the recovery work in phase 5).
-Narrowing that further is the job of the delayed-recovery policy in a later
-phase.
+**What it achieves.** The recovery rule can't directly call `execute`,
+`upgrade`, or the context-rule and policy functions, and every recovery signer
+must sign.
+
+**What it doesn't stop.** An atomic takeover through a helper contract. With
+only the recovery key, an attacker deploys a contract whose single call does
+`add_signer(0, evil)` and `remove_signer(0, owner)` (both allowed by this
+policy, each authorized by the recovery key) and then `execute` as `evil` under
+rule 0. Each account call is checked against the rules as they stand at that
+moment, so it all succeeds in one transaction, and the owner gets no window to
+react. The recovery phrase is full, immediate control of the account, and the
+guestbook must say so wherever it shows the phrase (that UI arrives with the
+recovery work in phase 5). The real mitigation is the delayed-recovery policy
+in a later phase, which must make queueing and executing a recovery impossible
+in one transaction.
 
 **Live check.** On testnet, on the spike wallet (which still uses the older
 verifier), with its recovery key alone, adding
@@ -375,17 +383,21 @@ three only as `Error(Auth, InvalidAction)`; the policy's code is in the
 diagnostic events, so a client that wants to show it has to read them. The
 policy now stays on that wallet's recovery rule: the recovery key can't remove
 it, because the scope forbids `remove_policy`, though the owner (rule 0) still
-could. Step one can't be repeated on that rule. (An earlier deployment, from before
-the signer check compared membership instead of counts, is superseded and
-unused.)
+could. Step one can't be repeated on that rule. (An earlier deployment, from
+before the signer check compared membership instead of counts, is superseded
+but still installed on that wallet's rule 1.)
 
 **Its deployment.** One shared testnet deployment, like the verifier, at
 `CDBC6OXUBOAGYGKDFQD353B45LFC3F4DPIRJWKU33LY7P3VZPHTSL2CI`. Its wasm hash is
 `d87242ab1c87c2d0c7969b8940631cc99f73a7675062c31673ab833d86ab3bb7`, and
 `.env.example` has the address. Accounts name the policy by address, so
-**don't redeploy to fix an expired one**: a rule pointing at a dead policy
-can't authorize anything. Restore the code by this published hash, as in "One
-shared deployment" above, and extend it again.
+**don't redeploy to fix an archived one**. Since protocol 23, a transaction
+whose footprint includes archived entries restores them (simulation adds the
+restore), so a rule pointing at an archived policy isn't dead; it needs a
+restore, which costs more, before it can authorize. The policy runs rarely
+(install, remove, and recovery), so its own TTL top-up won't keep it live:
+extending its TTL periodically is the operator's job. Restore the code by this
+published hash, as in "One shared deployment" above, and extend it again.
 
 ## Fallback without PRF
 
@@ -486,20 +498,21 @@ to allow signer management only. On testnet, signed by the recovery key alone:
 
 > [!WARNING]
 > A rule that can add signers can always take over the account: add your own
-> key to rule 0, then do anything. `execute` only makes it one step instead of
-> two. Any recovery key is as powerful as the whole account, and the docs will
-> say so.
+> key to rule 0, then do anything. Even with the scope policy, a helper
+> contract can do that and spend the account in one transaction. Any recovery
+> key is as powerful as the whole account, immediately, and the docs will say
+> so.
 
 **What we're doing about it.** The guestbook treats the recovery phrase as
 full control of the account, and says so wherever the phrase is shown. Then
 two policy contracts narrow the recovery rule, in stages:
 
 1. **A scope policy**, next: it allows only signer changes on the account and
-   rejects `execute`. That stops the one-step drain, but not the two-step
-   takeover, and we'll say so.
+   rejects `execute`. That stops a direct `execute` under the recovery rule,
+   but not an atomic takeover through a helper contract, and we'll say so.
 2. **A delayed-recovery policy**, with the recovery flow: the recovery key can
    only queue a signer change, which takes effect after a delay the owner can
-   cancel. OpenZeppelin's `social_recovery` policy (stellar-contracts
+   cancel. Queueing and executing must not be possible in one transaction. OpenZeppelin's `social_recovery` policy (stellar-contracts
    v0.9.0-rc.1) is the model.
 
 ### Recovery signing goes around the kit
