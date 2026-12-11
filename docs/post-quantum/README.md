@@ -93,9 +93,9 @@ verifier always uses an empty one, and the guestbook's clients never pass one.
   account code, the account address. A second, app-level string adds nothing.
 - A wallet can't discover an app-specific context on its own, which works
   against swappable signers.
-- Each ML-DSA key will be derived for the guestbook and one account only (the
-  derivation lands in phase 2), which is the key separation a context string
-  would otherwise give.
+- Each ML-DSA key is derived for the guestbook and one account only (see
+  [Key derivation](#key-derivation)), which is the key separation a context
+  string would otherwise give.
 
 On older account code (such as `1b5f4534…`), the digest doesn't include the
 account address. There, one key per account is the _only_ thing that stops a
@@ -209,7 +209,107 @@ using `@noble/post-quantum`.
 
 ## Key derivation
 
-_Filled in with the signing work (phase 2)._
+Each account has two ML-DSA-65 keys, and neither is ever stored. Each is
+re-derived from a secret the user already holds, used for one signature, and
+zeroed.
+
+- **Signing key:** derived from the passkey's WebAuthn PRF output, so it
+  follows the passkey wherever the provider syncs it. The PRF input is the
+  fixed salt `ye-olde-guestbook/prf/v1`, sent on every passkey create and get
+  with user verification required.
+- **Recovery key:** derived from the 64-byte BIP-39 seed of a 24-word English
+  phrase (empty passphrase). The recovery flow itself comes in a later phase.
+
+Both go through HKDF-SHA-256 to a 32-byte seed, which becomes the ML-DSA-65
+key pair:
+
+| Input         | Value (UTF-8)                                                               |
+| ------------- | --------------------------------------------------------------------------- |
+| HKDF salt     | `ye-olde-guestbook/hkdf-salt/v1`                                            |
+| Signing info  | `ye-olde-guestbook/ml-dsa-65/v1`, then the raw 32-byte contract ID          |
+| Recovery info | `ye-olde-guestbook/recovery/ml-dsa-65/v1`, then the raw 32-byte contract ID |
+
+Some choices worth knowing about:
+
+- **The contract ID is part of the HKDF info.** One passkey (or phrase) gives
+  a different ML-DSA key on every account. That is the key separation a
+  signature context string would have given, and on older account code (such
+  as `1b5f4534…`) it is the only thing stopping a signature for one account
+  from being replayed against another.
+- **The HKDF salt is fixed and public.** The PRF output is already uniformly
+  random, so the salt only domain-separates this app's use of HKDF. The `/v1`
+  in each label leaves room to rotate to a new key later, but nothing
+  supports a `/v2` yet.
+- **Signing is hedged.** `@noble/post-quantum` mixes fresh randomness into
+  every signature by default, and the app never overrides that. The same
+  digest signed twice gives two different, both valid, signatures.
+- **Secrets are zeroed** as soon as they're spent: the PRF output after the
+  seed is derived, the seed right after key generation, and the secret key
+  when the signer is disposed, including when the derived key doesn't match the
+  account. This is best effort in JavaScript.
+
+> [!WARNING]
+> FIPS 204 expects an ML-DSA seed to come from an approved random bit
+> generator. Deriving one from a PRF output or a phrase with HKDF isn't a
+> method the standard describes, so this is a deliberate departure from it,
+> not a compliant implementation. And `@noble/post-quantum` hasn't been
+> independently audited.
+
+## Signing with both keys
+
+Once rule 0 holds an ML-DSA signer next to the passkey, every guestbook write
+needs both signatures over the same authorization digest.
+
+`smart-account-kit` signs with the passkey in one place, `signAuthEntry`, and
+every app transaction goes through it. It has no way to add a second signature
+there, so the guestbook patches the kit
+([`patches/smart-account-kit@0.11.1.patch`](../../patches/smart-account-kit@0.11.1.patch),
+applied by `pnpm`) with an optional `cosignAuthEntry` config hook. After the
+passkey signs, the hook receives the digest, the account's contract ID, the
+context rule IDs, and the passkey's assertion, and returns extra signatures
+that go into the same auth payload. It runs for guestbook writes and for admin
+mutations alike, which the kit's public `signAuthEntryWithSigners` can't do.
+
+The guestbook's hook (`src/lib/stellar/pq/cosigner.ts`) does this:
+
+1. Read the signers on the selected context rules (rule 0, always). If none is
+   a guestbook ML-DSA signer, return nothing, so passkey-only accounts behave
+   as before.
+2. Pull the PRF output out of the assertion, derive the signing key, and
+   check that it matches the signer on chain.
+3. Sign the digest and return the signature.
+
+The digest can be signed _after_ the assertion because it doesn't depend on
+it. It comes from the authorization entry, the passkey signs it as its
+challenge, and the PRF output only arrives with the assertion. ML-DSA signs
+the same digest independently.
+
+There are two errors, and in both nothing is submitted:
+
+- `PrfUnavailableError`: the account needs an ML-DSA signature but the passkey
+  returned no PRF output.
+- `MlDsaKeyMismatchError`: the passkey's PRF output derives a different key
+  than the one on the account, for example after a provider change.
+
+The kit catches signing errors and returns `{ success: false, error }`, with
+ours as the `cause`, so `describeSigningError` walks the cause chain to find
+them and show readable copy.
+
+On testnet on 2026-12-11 (see [Costs](#costs)), a dual-signed write went
+through with two signatures in its auth entry. The same write through a kit
+without the hook failed with `Error(Auth, InvalidAction)`, and with the
+passkey's PRF secret swapped it failed with `MlDsaKeyMismatchError` and
+nothing was submitted.
+
+> [!NOTE]
+> Dual signing has only been exercised with a software authenticator. No real
+> passkey provider will sign with both keys until phase 3 adds an ML-DSA
+> signer to real accounts.
+
+The patch has one known limit: `multiSigners` calls `signAuthEntry` once per
+passkey, so with two passkeys on an account the hook would run twice, and the
+second passkey's PRF output would derive a different key. The guestbook has one
+passkey per account, so this doesn't arise.
 
 ## New-user flow
 
@@ -249,7 +349,26 @@ signature carries its 1952-byte public key and a 3309-byte signature, so one
 auth entry grows by about 5.3 KB. OpenZeppelin's Channels relayer accepted an
 8.6 KB HTTP request (a 7.5 KB transaction) with a 6.2 KB auth entry ([`d78f3ea7…`](https://stellar.expert/explorer/testnet/tx/d78f3ea72b8811025f8f42242c84947941ec20884b7e5c6cb00806d5fffcde2d)).
 
-_Still to measure: the same write from a passkey-only account, for a baseline._
+The same write from a passkey-only account, then with the passkey and ML-DSA
+signing together through the app's kit configuration (a fresh wallet on
+`c514d35e…`, software authenticator):
+
+| What                                                                                                                                                                         | CPU instructions | Envelope size | Fee charged |
+| ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------- | ------------- | ----------- |
+| Passkey-only write, rule 0 has no ML-DSA signer ([`182e8dea…`](https://stellar.expert/explorer/testnet/tx/182e8dea055c204f6d4d42575f47062f96652752a197736b15913814205251e6)) | 5.72M            | 1,856 bytes   | 0.0582 XLM  |
+| Dual write, passkey + ML-DSA-65 ([`42306376…`](https://stellar.expert/explorer/testnet/tx/4230637682f798bca4b4e5bd1af86e1bf04cf235f26ddb6e75d1eedaf4916004))                 | 9.29M            | 7,400 bytes   | 0.0313 XLM  |
+
+So ML-DSA adds about 3.6M instructions and about 5.5 KB. Three caveats:
+
+- The baseline's fee is _higher_ than the dual write's. That is probably the
+  first write to the guestbook paying for storage the second doesn't, so don't
+  read it as the price of a passkey-only write. Compare instructions and bytes.
+  We didn't investigate further.
+- Instructions come from the transaction as submitted, which includes the
+  margin added after simulation, not from raw simulation, so they differ
+  slightly from the figures above.
+- Envelope sizes include the relayer's fee bump, so they run a little over the
+  transaction sizes above.
 
 ## Spike findings
 
