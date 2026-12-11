@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { SmartAccountError, SmartAccountErrorCode, wrapError } from 'smart-account-kit';
-import { MlDsaKeyMismatchError, PrfUnavailableError } from './cosigner';
+import { MlDsaKeyMismatchError, MlDsaVerifierMismatchError, PrfUnavailableError } from './cosigner';
 import { describeSigningError } from './errors';
 
 describe('describeSigningError', () => {
@@ -10,6 +10,13 @@ describe('describeSigningError', () => {
 
         const unavailable = describeSigningError(wrapError(new PrfUnavailableError()));
         expect(unavailable?.description).toMatch(/didn't return the secret/);
+    });
+
+    it('describes a verifier mismatch, wrapped or not', () => {
+        const wrapped = describeSigningError(wrapError(new MlDsaVerifierMismatchError()));
+        expect(wrapped?.title).toBe('Unsupported account');
+        expect(wrapped?.description).toMatch(/verifier this app doesn't use/);
+        expect(describeSigningError(new MlDsaVerifierMismatchError())).not.toBeNull();
     });
 
     it('finds our errors when they are thrown unwrapped', () => {

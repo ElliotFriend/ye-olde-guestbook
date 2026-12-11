@@ -21,6 +21,7 @@ import { browser } from '$app/env';
 import { rpc } from '#lib/stellar/rpc.js';
 import { withPrf } from '#lib/stellar/pq/prf.js';
 import { createMlDsaCosigner } from '#lib/stellar/pq/cosigner.js';
+import { assertKitPatched } from '#lib/stellar/pq/kitPatched.js';
 
 export { describeSigningError } from '#lib/stellar/pq/errors.js';
 
@@ -33,6 +34,11 @@ import {
     PUBLIC_WEBAUTHN_VERIFIER_ADDRESS,
     PUBLIC_NATIVE_TOKEN_CONTRACT,
 } from '$app/env/public';
+
+const cosignAuthEntry = createMlDsaCosigner({
+    verifierAddress: PUBLIC_MLDSA_VERIFIER_ADDRESS,
+    getContextRule: async (id) => (await account.rules.get(id)).result,
+});
 
 /**
  * The smart account client. Wallets are OpenZeppelin smart account contracts,
@@ -49,10 +55,7 @@ export const account: SmartAccountKit = new SmartAccountKit({
     // Ask every passkey ceremony for the PRF output the ML-DSA key derives from.
     webAuthn: withPrf({ startRegistration, startAuthentication }),
     // Cosign with the ML-DSA key when rule 0 holds a guestbook ML-DSA signer.
-    cosignAuthEntry: createMlDsaCosigner({
-        verifierAddress: PUBLIC_MLDSA_VERIFIER_ADDRESS,
-        getContextRule: async (id) => (await account.rules.get(id)).result,
-    }),
+    cosignAuthEntry,
     webauthnVerifierAddress: PUBLIC_WEBAUTHN_VERIFIER_ADDRESS,
     // Transactions are POSTed to our own `/api/send` route, which forwards them
     // on to the OpenZeppelin Relayer Channels service. The Channels API key
@@ -66,6 +69,9 @@ export const account: SmartAccountKit = new SmartAccountKit({
     rpName: 'Ye Olde Guestbook',
     timeoutInSeconds: 30,
 });
+
+// Fail at module init if the kit isn't our patched build.
+assertKitPatched(account, cosignAuthEntry);
 
 /**
  * Every app transaction is authorized by context rule 0, the default rule that

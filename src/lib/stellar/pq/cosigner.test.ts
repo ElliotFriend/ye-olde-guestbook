@@ -4,7 +4,12 @@ import type { ContextRule, ContractSigner, CosignAuthEntryInput } from 'smart-ac
 import { StrKey } from '@stellar/stellar-sdk';
 import { deriveSigningSeed } from './derive';
 import { MlDsaSigner } from './mldsaSigner';
-import { MlDsaKeyMismatchError, PrfUnavailableError, createMlDsaCosigner } from './cosigner';
+import {
+    MlDsaKeyMismatchError,
+    MlDsaVerifierMismatchError,
+    PrfUnavailableError,
+    createMlDsaCosigner,
+} from './cosigner';
 
 const VERIFIER = 'CAKWDRMB4A42QDSULDXX4CEIYL3ALWRFVMK2JD2U3D3CR4ZRD67M2YNK';
 const OTHER_VERIFIER = 'CC7EKIHQP3TN4CARQDND6CEOY2UXLWWC2X5GHTD5NLAT7BG5GPZIOM3F';
@@ -68,11 +73,38 @@ describe('createMlDsaCosigner', () => {
         expect([...new Uint8Array(buffer)].every((b) => b === 0)).toBe(true);
     });
 
-    it('ignores an ML-DSA signer on a different verifier', async () => {
+    it('throws MlDsaVerifierMismatchError for an ML-DSA signer on a different verifier', async () => {
         const foreign = await onChainSigner(0x11, CONTRACT, OTHER_VERIFIER);
         const cosign = createMlDsaCosigner({
             verifierAddress: VERIFIER,
-            getContextRule: async () => rule([foreign]),
+            getContextRule: async () => rule([p256, foreign]),
+        });
+        const buffer = prfFilled(0x33).buffer;
+        const err = await cosign({
+            ...input(null),
+            assertion: {
+                clientExtensionResults: { prf: { results: { first: buffer } } },
+            } as unknown as CosignAuthEntryInput['assertion'],
+        }).catch((e: unknown) => e);
+        expect(err).toBeInstanceOf(MlDsaVerifierMismatchError);
+        expect((err as Error).name).toBe('MlDsaVerifierMismatchError');
+        expect([...new Uint8Array(buffer)].every((b) => b === 0)).toBe(true);
+    });
+
+    it('throws on a verifier mismatch even when the right verifier also has a key', async () => {
+        const good = await onChainSigner(0x11, CONTRACT);
+        const foreign = await onChainSigner(0x12, CONTRACT, OTHER_VERIFIER);
+        const cosign = createMlDsaCosigner({
+            verifierAddress: VERIFIER,
+            getContextRule: async () => rule([good, foreign]),
+        });
+        await expect(cosign(input(0x11))).rejects.toBeInstanceOf(MlDsaVerifierMismatchError);
+    });
+
+    it('does not treat a 65-byte key_data on another verifier as ML-DSA', async () => {
+        const cosign = createMlDsaCosigner({
+            verifierAddress: VERIFIER,
+            getContextRule: async () => rule([p256]),
         });
         await expect(cosign(input(null))).resolves.toEqual([]);
     });

@@ -1,4 +1,4 @@
-import { MlDsaKeyMismatchError, PrfUnavailableError } from './cosigner';
+import { MlDsaKeyMismatchError, MlDsaVerifierMismatchError, PrfUnavailableError } from './cosigner';
 
 /**
  * Turn one of our post-quantum signing errors into something we can show a
@@ -9,7 +9,7 @@ import { MlDsaKeyMismatchError, PrfUnavailableError } from './cosigner';
  * the cause chain.
  *
  * @param err - The error a signing call produced
- * @returns A toast title and description, or `null` if neither of our errors
+ * @returns A toast title and description, or `null` if none of our errors
  * is anywhere in the chain and the caller should use its own generic message
  */
 export function describeSigningError(err: unknown): { title: string; description: string } | null {
@@ -24,6 +24,14 @@ export function describeSigningError(err: unknown): { title: string; description
                 title: 'Passkey changed',
                 description:
                     "This passkey no longer produces your account's post-quantum key, so nothing was submitted. Use the passkey you signed up with, or recover your account.",
+            };
+        }
+
+        if (current instanceof MlDsaVerifierMismatchError) {
+            return {
+                title: 'Unsupported account',
+                description:
+                    "This account's post-quantum key is checked by a verifier this app doesn't use, so nothing was submitted. Use the app the account was set up with.",
             };
         }
 
