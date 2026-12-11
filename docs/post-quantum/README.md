@@ -267,8 +267,9 @@ there, so the guestbook patches the kit
 applied by `pnpm`) with an optional `cosignAuthEntry` config hook. After the
 passkey signs, the hook receives the digest, the account's contract ID, the
 context rule IDs, and the passkey's assertion, and returns extra signatures
-that go into the same auth payload. It runs for guestbook writes and for admin
-mutations alike, which the kit's public `signAuthEntryWithSigners` can't do.
+that go into the same auth payload. It covers admin mutations as well as
+ordinary calls. The kit's public `signAuthEntryWithSigners` handles only
+ordinary calls.
 
 The guestbook's hook (`src/lib/stellar/pq/cosigner.ts`) does this:
 
@@ -341,7 +342,7 @@ close to, but not byte for byte, what a real provider sends.
 
 The write was measured again with the current verifier, which also checks its
 TTL on every call ([`9be75e6c…`](https://stellar.expert/explorer/testnet/tx/9be75e6c6f0a5263e19ad2b9cdf15dc90c0325211b4ee36cfbcf5836aa25ba92)):
-9.29M instructions, the same 7,344 bytes, and 0.0322 XLM.
+9.29M instructions, the same 7,344 bytes, and 0.0322 XLM. (The app-configuration run below also measured 9.29M.)
 
 For scale, the network allows 400M instructions per transaction, so the
 signatures are a small share of it. Size is the bigger change: an ML-DSA-65
@@ -349,9 +350,10 @@ signature carries its 1952-byte public key and a 3309-byte signature, so one
 auth entry grows by about 5.3 KB. OpenZeppelin's Channels relayer accepted an
 8.6 KB HTTP request (a 7.5 KB transaction) with a 6.2 KB auth entry ([`d78f3ea7…`](https://stellar.expert/explorer/testnet/tx/d78f3ea72b8811025f8f42242c84947941ec20884b7e5c6cb00806d5fffcde2d)).
 
-The same write from a passkey-only account, then with the passkey and ML-DSA
-signing together through the app's kit configuration (a fresh wallet on
-`c514d35e…`, software authenticator):
+This second table is a separate run, through the app's kit configuration (the
+cosign hook, with the relayer's fee bump in the envelope), on a fresh wallet on
+`c514d35e…` with a software authenticator. Its sizes and fee aren't directly
+comparable to the table above. It adds the passkey-only baseline:
 
 | What                                                                                                                                                                         | CPU instructions | Envelope size | Fee charged |
 | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------- | ------------- | ----------- |
@@ -396,12 +398,14 @@ which shows the account checks every new key with `batch_canonicalize_key`.
 A plain `add_signer` call, simulated with the same bad keys, failed the same way.
 Kit login still works with two signers on rule 0.
 
-### Signing with both keys needs no kit internals
+### Signing with both keys needs no kit internals, for ordinary calls
 
 For an ordinary call like a guestbook write, the kit's `signAuthEntry` adds the
 passkey signature, and the kit's public `signAuthEntryWithSigners` then adds the
 ML-DSA signature to the same entry, keeping the passkey's. The same call with
-the passkey alone fails with `Error(Auth, InvalidAction)`.
+the passkey alone fails with `Error(Auth, InvalidAction)`. Admin mutations
+can't go this way, so the app uses a patched hook instead (see
+[Signing with both keys](#signing-with-both-keys)).
 
 ### The recovery rule is more powerful than the design says
 
