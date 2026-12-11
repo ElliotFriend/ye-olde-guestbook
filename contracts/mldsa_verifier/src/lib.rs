@@ -14,7 +14,7 @@
 //! The constructor extends the instance and code to the network's maximum TTL,
 //! and every function tops them back up to the maximum once they've dropped
 //! more than a day below it. A verifier in use stays about one maximum TTL
-//! (around 180 days on testnet and mainnet) ahead of archival. One nobody calls
+//! (around 180 days on testnet) ahead of archival. One nobody calls
 //! for that long is archived, and has to be restored at the same address.
 //!
 //! ## Layouts
@@ -29,10 +29,15 @@
 //!
 //! Signatures are verified with an empty ML-DSA context. The digest a smart
 //! account passes in is already domain-separated by Soroban's authorization
-//! payload (network ID, envelope type, and, under `preimage-v1`, the account
-//! address), and an app-specific context string couldn't be discovered by a
-//! wallet. Stellar's maintainers made the same call for the `ml_dsa_account`
-//! example in stellar/soroban-examples#440.
+//! payload (network ID, envelope type, and, on stellar-accounts v0.8.0, the
+//! account address through its `AuthDigestPreimage`), and an app-specific
+//! context string couldn't be discovered by a wallet. Stellar's maintainers
+//! made the same call for the `ml_dsa_account` example in
+//! stellar/soroban-examples#440.
+//!
+//! On older account code, the digest doesn't include the account address, so
+//! using each ML-DSA key on one account only is what stops a signature being
+//! replayed against another account.
 //!
 //! ## Checks, in order
 //!

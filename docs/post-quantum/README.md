@@ -93,8 +93,14 @@ verifier always uses an empty one, and the guestbook's clients never pass one.
   account code, the account address. A second, app-level string adds nothing.
 - A wallet can't discover an app-specific context on its own, which works
   against swappable signers.
-- Each ML-DSA key here is derived for the guestbook and one account only, which
-  is the key separation a context string would otherwise give.
+- Each ML-DSA key will be derived for the guestbook and one account only (the
+  derivation lands in phase 2), which is the key separation a context string
+  would otherwise give.
+
+On older account code (such as `1b5f4534…`), the digest doesn't include the
+account address. There, one key per account is the _only_ thing that stops a
+signature for one account being replayed against another, so never put the same
+ML-DSA key on two accounts.
 
 Stellar's maintainers made the same call for the `ml_dsa_account` example in
 [stellar/soroban-examples#440](https://github.com/stellar/soroban-examples/pull/440#discussion_r4850039309).
@@ -107,15 +113,41 @@ Stellar's maintainers made the same call for the `ml_dsa_account` example in
 4. `ml_dsa_65_verify(public_key, hash, signature, "")`, a host function since
    protocol 30, which traps on a bad signature.
 
-The contract is stateless: no storage, no admin, and no upgrade path.
+So `verify` never returns `false`: a bad signature traps with
+`Error(Crypto, InvalidInput)`. OpenZeppelin's smart account fails the
+authorization either way, but a custom account or tool that expects `false`
+gets a trap instead.
+
+The contract stores nothing, and has no admin and no upgrade path.
+
+### Lifetime
+
+A Soroban contract's instance and code expire unless something extends their
+TTL. The verifier extends its own:
+
+- Its constructor, which takes no arguments, extends the instance and code to
+  the network's maximum TTL: 3,110,400 ledgers on testnet, about 180 days.
+- Every function (`verify` and both `canonicalize_key`s) tops them back up to
+  the maximum once they've dropped more than a day below it. Most calls only
+  pay for that check. Roughly once a day, one call pays for about a day of
+  rent.
+
+So a verifier in use stays about 180 days ahead of archival. One that nobody
+calls for that long is still archived, and has to be restored (see below).
 
 ### One shared deployment
 
 Because it holds nothing and nobody controls it, one deployment can serve every
 copy of the guestbook, the same way the kit's WebAuthn verifier is shared. Ours
-is on testnet at `CDUXIYVWA5ZFXYEMM5Y6RKVGPN7EOWRB4NX65LRWPVR57BAWOKDLX43D`, and
-`.env.example` points there. Its instance and code were extended to the
-network's maximum lifetime, which runs out around June 2027.
+is on testnet at `CAKWDRMB4A42QDSULDXX4CEIYL3ALWRFVMK2JD2U3D3CR4ZRD67M2YNK`, and
+`.env.example` points there. Its wasm hash is
+`67060544b258e661aca0628407a5a686c2b7862c05e8520079e3dc60cffdfd06`, so you can
+check that the address runs this source: build it and compare.
+
+Sharing also keeps duplicate detection working. A smart account rejects the
+same key twice on one rule only when both name the same verifier address. The
+same ML-DSA key under two different verifier deployments would count twice
+toward a threshold.
 
 Every ML-DSA signer names the verifier by its address, so the address is what
 has to keep working. **Don't redeploy to fix an expired verifier.** After the
@@ -124,17 +156,21 @@ rule needs only ML-DSA, so an account whose verifier address is dead can't
 authorize anything, including replacing that signer. It's locked.
 
 - **Its lifetime ran out (archived).** Archived entries aren't deleted. Anyone
-  can restore them at the same address, and extend them again:
+  can restore them at the same address, and extend them again. Restore the
+  code by its published hash, not from a local build: a build made later with
+  a different compiler or SDK can come out with a different hash, and then
+  misses the archived code.
 
   ```sh
-  stellar contract restore --contract-id CDUXIYVWA5ZFXYEMM5Y6RKVGPN7EOWRB4NX65LRWPVR57BAWOKDLX43D \
-    --source-account <your identity> --network testnet
-  stellar contract restore --wasm target/wasm32v1-none/release/mldsa_verifier.wasm \
-    --source-account <your identity> --network testnet
+  stellar contract restore --contract-id CAKWDRMB4A42QDSULDXX4CEIYL3ALWRFVMK2JD2U3D3CR4ZRD67M2YNK \
+    --source <your identity> --network testnet
+  stellar contract restore --wasm-hash 67060544b258e661aca0628407a5a686c2b7862c05e8520079e3dc60cffdfd06 \
+    --source <your identity> --network testnet
   ```
 
-  Recent RPC simulation may also restore archived entries on its own, for a
-  fee. We haven't tested either path yet, since nothing has expired.
+  Since protocol 23, a transaction can also restore archived entries on its
+  own, for a fee, once simulation has put them in its footprint. We haven't
+  tested either path yet, since nothing has expired.
 
 - **Testnet was reset.** Every account is gone too, so a fresh deployment is
   fine, and nothing needs re-adding:
@@ -145,20 +181,29 @@ authorize anything, including replacing that signer. It's locked.
     --source <your identity> --network testnet
   ```
 
-  There are no constructor arguments. Put the new address in
-  `PUBLIC_MLDSA_VERIFIER_ADDRESS`.
+  The constructor takes no arguments and extends the new contract to the
+  maximum TTL. Put the new address in `PUBLIC_MLDSA_VERIFIER_ADDRESS`.
 
 On Mainnet, a verifier that's gone for good would lock every account that
-relies on it. That's a reason to keep a shared verifier alive (and to own its
-TTL) rather than an argument against sharing one.
+relies on it. That's why the verifier extends its own TTL, and a reason to
+keep a shared verifier alive rather than an argument against sharing one.
 
 ### Tests
 
-18 tests cover each error, a signature made with a non-empty context, a wrong
-message, a signature from a different key, and two NIST ACVP vectors (one
-passing, one failing; sources in
-[`fixtures/ACVP.md`](../../contracts/mldsa_verifier/fixtures/ACVP.md)). The
-other fixtures come from
+23 tests cover:
+
+- each contract error;
+- a signature made with a non-empty context, a wrong message, and a signature
+  from a different key, each asserted to trap in the host rather than fail one
+  of the contract's own length or hash checks;
+- two NIST ACVP vectors, one passing and one failing (sources in
+  [`fixtures/ACVP.md`](../../contracts/mldsa_verifier/fixtures/ACVP.md));
+- calls through a copy of OpenZeppelin's own verifier client, which passes
+  `key_data` and `sig_data` as `Val`;
+- the TTL: the constructor sets the maximum, and each function extends back to
+  it only after the TTL drops more than a day below.
+
+The other fixtures come from
 [`fixtures/generate.mjs`](../../contracts/mldsa_verifier/fixtures/generate.mjs),
 using `@noble/post-quantum`.
 
@@ -194,11 +239,15 @@ close to, but not byte for byte, what a real provider sends.
 | Guestbook write, passkey + ML-DSA-65 on rule 0 ([`539659ae…`](https://stellar.expert/explorer/testnet/tx/539659ae0179b53877d409db60ed637e4d0203db685b8c336af11cc45c03a7d7)) | 9.26M            | 7,344 bytes (6,224 of them the auth entry) | 0.0319 XLM  |
 | Admin call signed by the ML-DSA recovery key alone (add, remove, and upgrade)                                                                                               | 5.2M to 6.7M     | 6,396 to 7,056 bytes                       |             |
 
+The write was measured again with the current verifier, which also checks its
+TTL on every call ([`9be75e6c…`](https://stellar.expert/explorer/testnet/tx/9be75e6c6f0a5263e19ad2b9cdf15dc90c0325211b4ee36cfbcf5836aa25ba92)):
+9.29M instructions, the same 7,344 bytes, and 0.0322 XLM.
+
 For scale, the network allows 400M instructions per transaction, so the
 signatures are a small share of it. Size is the bigger change: an ML-DSA-65
 signature carries its 1952-byte public key and a 3309-byte signature, so one
 auth entry grows by about 5.3 KB. OpenZeppelin's Channels relayer accepted an
-8.6 KB request with a 6.2 KB auth entry ([`d78f3ea7…`](https://stellar.expert/explorer/testnet/tx/d78f3ea72b8811025f8f42242c84947941ec20884b7e5c6cb00806d5fffcde2d)).
+8.6 KB HTTP request (a 7.5 KB transaction) with a 6.2 KB auth entry ([`d78f3ea7…`](https://stellar.expert/explorer/testnet/tx/d78f3ea72b8811025f8f42242c84947941ec20884b7e5c6cb00806d5fffcde2d)).
 
 _Still to measure: the same write from a passkey-only account, for a baseline._
 
@@ -240,7 +289,8 @@ the passkey alone fails with `Error(Auth, InvalidAction)`.
 The design gives the recovery key its own rule, `CallContract(<account>)`, meant
 to allow signer management only. On testnet, signed by the recovery key alone:
 
-- `add_signer`, `remove_signer`, and `upgrade` worked, as intended;
+- `add_signer`, `remove_signer`, and `upgrade` worked, as the original design
+  expected (the scope policy below will reject `upgrade`);
 - a direct guestbook write was rejected;
 - but `execute`, the account's "call another contract as me" function, also
   matched the rule, so the recovery key alone wrote to the guestbook

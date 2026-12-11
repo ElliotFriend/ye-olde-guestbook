@@ -80,7 +80,9 @@ can upgrade).
 5. **A dead shared address.** A testnet reset, or the verifier's instance or
    code being archived, leaves `.env.example` pointing at nothing, and every
    ML-DSA signature then fails. The deploy step extends the TTLs, and the docs
-   say how to redeploy. Checked in Task 3, Step 2.
+   say how to restore it at the same address (redeploying only after a testnet
+   reset). Checked in Task 3, Step 2. (Since revised: the verifier's
+   constructor and every function now extend its TTL themselves.)
 
 ---
 
@@ -316,8 +318,9 @@ Expected: returns the first 32 bytes. Then simulate `verify` with `msg.bin`,
 
 Add `PUBLIC_MLDSA_VERIFIER_ADDRESS=<address>` to `.env.example` under the Smart
 Account Kit section, with a comment: our stateless ML-DSA-65 verifier, shared on
-testnet like the WebAuthn verifier above, and redeploy it with
-`stellar contract deploy --wasm …` (no arguments) if testnet has been reset. Add
+testnet like the WebAuthn verifier above. If it has expired, restore it at the
+same address; redeploy it with `stellar contract deploy --wasm …` (no
+arguments) only if testnet has been reset. Add
 the same line to `.env`. Add one paragraph to the case study's verifier section:
 why one shared deployment is enough (no storage, no admin, no upgrade), the
 deploy command, and the reset/archival caveat. Change the spec's "Deployment"

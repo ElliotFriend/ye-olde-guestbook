@@ -45,7 +45,8 @@ other developers doing the same migration.
   Delegated signers authorize without keys. The README documents upgrading
   existing wallets in place to `203e2970…` or `c514d35e…`.
 - **Cost.** ML-DSA-65 `__check_auth` takes about 2.7M CPU instructions
-  (Crossmint, via the Quantum Readiness docs; _unverified_ by us). The limit is
+  (Crossmint, via the Quantum Readiness docs). We measured 3.32M for our
+  verifier's `verify` alone; see "Costs" in the case study. The limit is
   400M per transaction (checked). An ML-DSA-65 auth entry is about 5.3 KB.
 - **WebAuthn PRF.**
   - **Standards status (checked 2026-12-11):** final, not a draft.
@@ -220,8 +221,15 @@ other developers doing the same migration.
 
 A new workspace member, built with soroban-sdk 30. It implements the OZ verifier
 interface (`verify`, `canonicalize_key`, and `batch_canonicalize_key`) as an
-independent contract, without depending on `stellar-accounts`. It is stateless
-and has no admin and no upgrade path.
+independent contract, without depending on `stellar-accounts`. It stores
+nothing and has no admin and no upgrade path.
+
+- **TTL (added 2026-12-11):** a no-argument `__constructor` extends the
+  instance and code to the network's maximum TTL, and every function extends
+  them back to the maximum once they've dropped more than a day below it.
+  OpenZeppelin's own verifiers manage no TTL; the threshold-and-extend shape
+  follows the rest of their library, with the maximum as the target because an
+  archived verifier stops every account that names it.
 
 - **`key_data`:** 34 bytes.
   - `sha256(public_key)` (32 bytes),
@@ -271,9 +279,11 @@ and has no admin and no upgrade path.
   `PUBLIC_MLDSA_VERIFIER_ADDRESS`. `pnpm setup` keeps deploying only the
   guestbook (it used to deploy every wasm in the workspace with the guestbook's
   constructor arguments). If its TTL runs out, restore it at the same address
-  (redeploying would lock every account whose signers name the old one). Only
+  (redeploying would lock every account whose signers name the old one),
+  restoring the code by its published wasm hash rather than a fresh build. Only
   a testnet reset, which wipes the accounts too, means redeploying and updating
-  the address.
+  the address. The TTL change above meant one deliberate redeploy, before any
+  real account named the first address.
 
 ### On-chain: recovery rule policies (added 2026-12-11)
 
