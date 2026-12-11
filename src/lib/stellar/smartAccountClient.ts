@@ -41,10 +41,6 @@ const cosignAuthEntry = createMlDsaCosigner({
 });
 
 /**
- * The smart account client. Wallets are OpenZeppelin smart account contracts,
- * authenticated with WebAuthn passkeys.
- */
-/**
  * How many ledgers a signed auth entry stays valid (about five minutes). Setup
  * retries wait for an unsubmitted entry to expire, and the kit's one-hour
  * default would make that wait an hour. App transactions are signed and
@@ -52,6 +48,10 @@ const cosignAuthEntry = createMlDsaCosigner({
  */
 export const SIGNATURE_EXPIRATION_LEDGERS = 60;
 
+/**
+ * The smart account client. Wallets are OpenZeppelin smart account contracts,
+ * authenticated with WebAuthn passkeys.
+ */
 export const account: SmartAccountKit = new SmartAccountKit({
     rpcUrl: PUBLIC_STELLAR_RPC_URL,
     signatureExpirationLedgers: SIGNATURE_EXPIRATION_LEDGERS,
