@@ -44,8 +44,17 @@ const cosignAuthEntry = createMlDsaCosigner({
  * The smart account client. Wallets are OpenZeppelin smart account contracts,
  * authenticated with WebAuthn passkeys.
  */
+/**
+ * How many ledgers a signed auth entry stays valid (about five minutes). Setup
+ * retries wait for an unsubmitted entry to expire, and the kit's one-hour
+ * default would make that wait an hour. App transactions are signed and
+ * submitted at once, so nothing else changes.
+ */
+export const SIGNATURE_EXPIRATION_LEDGERS = 60;
+
 export const account: SmartAccountKit = new SmartAccountKit({
     rpcUrl: PUBLIC_STELLAR_RPC_URL,
+    signatureExpirationLedgers: SIGNATURE_EXPIRATION_LEDGERS,
     networkPassphrase: PUBLIC_STELLAR_NETWORK_PASSPHRASE,
     accountWasmHash: PUBLIC_ACCOUNT_WASM_HASH,
     // New wallets run the current code; wallets created earlier run the legacy
@@ -170,27 +179,4 @@ export function describeConnectionError(
     return null;
 }
 
-/**
- * Figure out if authenticating with a passkey was simply the user
- * dismissing the prompt. This can present itself in a few different ways,
- * depending on a user's computer/browser/etc.
- */
-export function userDismissedPasskey(err: unknown): boolean {
-    // The names of errors when the passkey prompt is declined
-    const dismissalNames = ['NotAllowedError', 'AbortError'];
-
-    // Sometimes the error is itself the dismissal
-    const errName = (err as { name?: string } | null)?.name;
-    if (errName && dismissalNames.includes(errName)) {
-        return true;
-    }
-
-    // Sometimes, the error might be "wrapped" inside another error as a `cause`
-    const cause = (err as { cause?: unknown } | null)?.cause;
-    const causeName = (cause as { name?: string } | null)?.name;
-    if (causeName && dismissalNames.includes(causeName)) {
-        return true;
-    }
-
-    return false;
-}
+export { isPasskeyDismissal as userDismissedPasskey } from '#lib/stellar/pq/errors.js';
