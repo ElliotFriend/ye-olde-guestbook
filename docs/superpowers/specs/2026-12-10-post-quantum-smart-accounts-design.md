@@ -588,14 +588,30 @@ Oxford commas, underscore italics, and honest caveats in callouts.
 
 - Do passkeys created _without_ the PRF extension return PRF output on `get()`?
   This decides how many existing users can upgrade.
+  - _Pending (2026-12-11):_ the PRF probe page is built; Elliot runs it on his
+    devices.
 - Does a `CallContract(<account>)` rule match the account's self-administration
   calls on `c514d35e…`?
+  - **Answered (spike, 2026-12-11): yes, and too much.** It matches
+    `add_signer`, `remove_signer`, and `upgrade`, but it also matches `execute`,
+    so the recovery key alone could write to another contract and move XLM out
+    of the account. That contradicts goal 4's "can only call the account itself
+    (signer management)". Needs Elliot's decision before the recovery phase.
+    See [case study, Spike findings](../../post-quantum/README.md#spike-findings).
 - Does `1b5f4534…` upgrade cleanly to `c514d35e…` and keep working with kit
   login?
+  - **Answered (spike, 2026-12-11): yes.** Rules unchanged, kit login works,
+    and the kit signs with the new digest afterward. See [case study, Spike findings](../../post-quantum/README.md#spike-findings).
 - Does Channels accept the larger transactions?
+  - **Answered (spike, 2026-12-11): yes.** An 8.6 KB request with a 6.2 KB auth
+    entry was confirmed, so `/api/send` needs no fee-payer fallback. See [case study, Spike findings](../../post-quantum/README.md#spike-findings).
 - After recovery, can the kit connect with a replacement passkey (through the
   secondary-credential path, or the patch)?
+  - _Deferred to the recovery phase (5), as planned._
 - Which route does recovery signing take (headless, or `adminOperation`)?
+  - **Answered (spike, 2026-12-11): neither.** A hand-built `AuthPayload`, using
+    the kit's public `computeEntryAuthDigest` and its unexported payload helpers.
+    See [case study, Spike findings](../../post-quantum/README.md#spike-findings).
 
 ## Left to the builder
 

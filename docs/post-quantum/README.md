@@ -137,7 +137,97 @@ _Filled in with signup (phase 4)._
 
 ## Costs
 
-_Filled in from the spike._
+Measured on testnet on 2026-12-11, with the account on `c514d35e…`. The passkey
+in these runs was a software P-256 authenticator, so its WebAuthn payload is
+close to, but not byte for byte, what a real provider sends.
+
+| What                                                                                                                                                                        | CPU instructions | Transaction size                           | Fee charged |
+| --------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------- | ------------------------------------------ | ----------- |
+| `verify` called directly (simulated)                                                                                                                                        | 3.32M            |                                            |             |
+| Guestbook write, passkey + ML-DSA-65 on rule 0 ([`539659ae…`](https://stellar.expert/explorer/testnet/tx/539659ae0179b53877d409db60ed637e4d0203db685b8c336af11cc45c03a7d7)) | 9.26M            | 7,344 bytes (6,224 of them the auth entry) | 0.0319 XLM  |
+| Admin call signed by the ML-DSA recovery key alone (add, remove, and upgrade)                                                                                               | 5.1M to 6.7M     | 6,396 to 7,056 bytes                       |             |
+
+For scale, the network allows 400M instructions per transaction, so the
+signatures are a small share of it. Size is the bigger change: an ML-DSA-65
+signature carries its 1952-byte public key and a 3309-byte signature, so one
+auth entry grows by about 5.3 KB. OpenZeppelin's Channels relayer accepted an
+8.6 KB request with a 6.2 KB auth entry ([`d78f3ea7…`](https://stellar.expert/explorer/testnet/tx/d78f3ea72b8811025f8f42242c84947941ec20884b7e5c6cb00806d5fffcde2d)).
+
+_Still to measure: the same write from a passkey-only account, for a baseline._
+
+## Spike findings
+
+Before building the client, a throwaway spike checked the design's open
+questions on testnet. It drove `smart-account-kit` 0.11.1 from Node, using a
+software passkey plugged into the kit's `webAuthn` option, the kit's shared
+deployer, and Channels, the same way the app does. Every guestbook write went to
+a separate dev deployment, not the app's guestbook.
+
+### Upgrading account code works in place
+
+A wallet born on `1b5f4534…` upgraded to `c514d35e…` with one passkey-signed
+`upgrade` call through the kit ([`34395f18…`](https://stellar.expert/explorer/testnet/tx/34395f187854e864eecbeb23ad62930aca49e3bd8c912c58e9f9b8a343ea934b)).
+Its rules came through unchanged, kit login kept working once the kit accepted
+both hashes, and the kit switched to the new `preimage-v1` digest on its own.
+
+### Adding ML-DSA to rule 0 works, and the verifier vets the key
+
+The recovery rule ([`6ef38090…`](https://stellar.expert/explorer/testnet/tx/6ef380903163e1bb374e554bc1b49032e6206b887c1445134da2780ffc7e2a8b))
+and then the ML-DSA signer on rule 0 ([`899fe53e…`](https://stellar.expert/explorer/testnet/tx/899fe53e44f61f14d01ff397168f3fbbc5b5908f603a606eff1aee88f93d4fc1))
+went in as ordinary passkey-signed admin calls. The kit adds signers with
+`batch_add_signer`, and a malformed key failed inside our verifier
+(`Error(Contract, #1)` for a short key, `#3` for the wrong parameter byte),
+which shows the account checks every new key with `batch_canonicalize_key`.
+Kit login still works with two signers on rule 0.
+
+### Signing with both keys needs no kit internals
+
+For an ordinary call like a guestbook write, the kit's `signAuthEntry` adds the
+passkey signature, and the kit's public `signAuthEntryWithSigners` then adds the
+ML-DSA signature to the same entry, keeping the passkey's. The same call with
+the passkey alone fails with `Error(Auth, InvalidAction)`.
+
+### The recovery rule is more powerful than the design says
+
+The design gives the recovery key its own rule, `CallContract(<account>)`, meant
+to allow signer management only. On testnet, signed by the recovery key alone:
+
+- `add_signer`, `remove_signer`, and `upgrade` worked, as intended;
+- a direct guestbook write was rejected;
+- but `execute`, the account's "call another contract as me" function, also
+  matched the rule, so the recovery key alone wrote to the guestbook
+  ([`478241e2…`](https://stellar.expert/explorer/testnet/tx/478241e24f8ce1e8b218724cebe197783060470c5babb420c9b0091b67799ef3)) and
+  moved XLM out of the account
+  ([`d3a97ebb…`](https://stellar.expert/explorer/testnet/tx/d3a97ebb99924cc8dab999cc682e34a76330bf599cda3da59c2d27a1661aa619)).
+
+> [!WARNING]
+> A rule that can add signers can always take over the account: add your own
+> key to rule 0, then do anything. `execute` only makes it one step instead of
+> two. Any recovery key is as powerful as the whole account, and the docs will
+> say so.
+
+### Recovery signing goes around the kit
+
+The kit's two signing routes both refuse this case: `signAuthEntryWithSigners`
+won't sign account changes, and `adminOperation` only takes passkey, wallet, or
+Ed25519 signers. The spike built the `AuthPayload` by hand, using the kit's
+public `computeEntryAuthDigest` and its unexported payload helpers. That's
+feedback for the kit.
+
+### Unrelated, but worth knowing
+
+The hosted testnet indexer currently reports every new wallet as
+`missing_birth`, whatever its account code, so `connectWallet` can't verify a
+wallet unless the browser that created it still has its credential stored.
+Logging in from a new device fails until that's fixed. It isn't caused by this
+work.
+
+### Still open
+
+- **Can existing users' passkeys produce PRF output?** The PRF probe page is
+  built, and results from real devices and providers come next.
+- **Logging back in with a replacement passkey** after recovery is left to the
+  recovery phase.
 
 ## Threat model and limits
 
