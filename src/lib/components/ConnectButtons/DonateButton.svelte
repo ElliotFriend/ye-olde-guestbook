@@ -1,7 +1,7 @@
 <script lang="ts">
     import { Dialog, Portal } from '@skeletonlabs/skeleton-svelte';
-    import { account } from '#lib/stellar/smartAccountClient.js';
-    import { networks } from 'ye-olde-guestbook';
+    import { account, RULE_0, describeSigningError } from '#lib/stellar/smartAccountClient.js';
+    import { GUESTBOOK_CONTRACT_ID } from '#lib/contracts/ye-olde-guestbook.js';
     import { toaster } from '#lib/toaster.js';
     import { PUBLIC_NATIVE_TOKEN_CONTRACT } from '$app/env/public';
 
@@ -25,8 +25,9 @@
         // through the relayer in one step. Easy peasy!
         const result = await account.transfer(
             PUBLIC_NATIVE_TOKEN_CONTRACT,
-            networks.testnet.contractId,
+            GUESTBOOK_CONTRACT_ID,
             donation,
+            RULE_0,
         );
 
         if (!result.success) {
@@ -49,10 +50,12 @@
             }),
             error: (err: unknown) => {
                 console.error('[donate]', err);
-                return {
-                    title: 'Error',
-                    description: 'Something went wrong donating. Please try again later.',
-                };
+                return (
+                    describeSigningError(err) ?? {
+                        title: 'Error',
+                        description: 'Something went wrong donating. Please try again later.',
+                    }
+                );
             },
             finally: () => {
                 isDonating = false;

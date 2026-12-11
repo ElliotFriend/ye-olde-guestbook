@@ -8,7 +8,7 @@
     import X from '@lucide/svelte/icons/x';
 
     import ye_olde_guestbook from '#lib/contracts/ye-olde-guestbook.js';
-    import { account } from '#lib/stellar/smartAccountClient.js';
+    import { account, RULE_0, describeSigningError } from '#lib/stellar/smartAccountClient.js';
     import { toaster } from '#lib/toaster.js';
     import { wallet } from '#lib/state/UserState.svelte.js';
 
@@ -43,7 +43,7 @@
                 text: messageText,
             });
 
-            const result = await account.signAndSubmit(at);
+            const result = await account.signAndSubmit(at, RULE_0);
 
             if (!result.success) {
                 throw result.error;
@@ -55,10 +55,13 @@
             });
         } catch (err: unknown) {
             console.error('[edit]', err);
-            toaster.error({
-                title: 'Error',
-                description: 'Something went wrong editing your message. Please try again later.',
-            });
+            toaster.error(
+                describeSigningError(err) ?? {
+                    title: 'Error',
+                    description:
+                        'Something went wrong editing your message. Please try again later.',
+                },
+            );
         } finally {
             isEditing = false;
             isLoading = false;

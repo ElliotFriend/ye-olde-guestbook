@@ -5,7 +5,7 @@
     import Signature from '@lucide/svelte/icons/signature';
     import LoaderCircle from '@lucide/svelte/icons/loader-circle';
 
-    import { account } from '#lib/stellar/smartAccountClient.js';
+    import { account, RULE_0, describeSigningError } from '#lib/stellar/smartAccountClient.js';
     import { rpc } from '#lib/stellar/rpc.js';
     import { toaster } from '#lib/toaster.js';
     import { wallet } from '#lib/state/UserState.svelte.js';
@@ -30,7 +30,7 @@
                 text: messageText,
             });
 
-            const result = await account.signAndSubmit(at);
+            const result = await account.signAndSubmit(at, RULE_0);
 
             if (!result.success) {
                 throw result.error;
@@ -54,10 +54,13 @@
             goto(resolve(`read/${messageId}`));
         } catch (err: unknown) {
             console.error('[sign]', err);
-            toaster.error({
-                title: 'Error',
-                description: 'Something went wrong signing the guestbook. Please try again later.',
-            });
+            toaster.error(
+                describeSigningError(err) ?? {
+                    title: 'Error',
+                    description:
+                        'Something went wrong signing the guestbook. Please try again later.',
+                },
+            );
         } finally {
             isLoading = false;
         }

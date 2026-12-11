@@ -1,5 +1,5 @@
 <script lang="ts">
-    import { networks } from 'ye-olde-guestbook';
+    import { GUESTBOOK_CONTRACT_ID } from '#lib/contracts/ye-olde-guestbook.js';
     import StellarExpertLink from '#lib/components/ui/StellarExpertLink.svelte';
 </script>
 
@@ -9,7 +9,7 @@
             <h6 class="h6">View Contract</h6>
             <ul class="flex">
                 <li class="flex-initial">
-                    <StellarExpertLink target={networks.testnet.contractId} />
+                    <StellarExpertLink target={GUESTBOOK_CONTRACT_ID} />
                 </li>
             </ul>
         </div>
