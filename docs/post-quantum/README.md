@@ -327,18 +327,20 @@ _Filled in with the upgrade flow (phase 3)._
 
 ## Recovery (one strategy)
 
-_Filled in with recovery (phase 5)._
+_The rest is filled in with recovery (phase 5)._
 
 ### The scope policy
 
 The recovery rule is a `CallContract(<account>)` rule, and as the spike found,
-that also matches `execute`. `contracts/recovery_scope_policy` narrows it. Once
+that also matches `execute` (see "The recovery rule is more powerful than the
+design says" under "Spike findings"). `contracts/recovery_scope_policy` narrows it. Once
 the rule has this policy, the account asks the policy about every call under
 the rule, and the policy accepts only a call to the account itself that is
 `add_signer`, `remove_signer`, or `batch_add_signer`. `execute`, `upgrade`, and
 the context-rule and policy functions are rejected with a contract error
-(`#4002` for a disallowed function, `#4001` for a call to anything but the
-account).
+(`#4002` for a disallowed function, `#4001` for any context that isn't a
+contract call to the account itself, such as a call to another contract or a
+create-contract call).
 
 It also checks that every signer of the rule signed. OpenZeppelin's smart
 account (stellar-accounts v0.8.0) normally requires that itself, but skips the
@@ -357,18 +359,22 @@ call keep its lifetime topped up.
 **What it doesn't stop.** It blocks the one-step drain through `execute`. It
 does not block the two-step takeover: the recovery key can still add its own
 signer to rule 0 and then act as that signer. The recovery phrase is still full
-control of the account, and the guestbook says so wherever it shows the phrase.
+control of the account, and the guestbook must say so wherever it shows the
+phrase (that UI arrives with the recovery work in phase 5).
 Narrowing that further is the job of the delayed-recovery policy in a later
 phase.
 
-**Live check.** On testnet, with the spike wallet's recovery key alone, adding
+**Live check.** On testnet, on the spike wallet (which still uses the older
+verifier), with its recovery key alone, adding
 the policy to the recovery rule worked ([`1adea851…`](https://stellar.expert/explorer/testnet/tx/1adea85191e27ec17bbcb479daa4bbaaa5885e588b17a7d8a83ef5e145049a35)),
 and so did `add_signer` ([`dc78e536…`](https://stellar.expert/explorer/testnet/tx/dc78e5367ccb1331892cbc0760a131ef4d2e553a40cbfba8033ad03b8a4e4743))
 and `remove_signer` ([`21f3fcdf…`](https://stellar.expert/explorer/testnet/tx/21f3fcdfa25c1ef9384b9096e5a776fedf9998ab725e73b3ddeb3282a2931588)).
 Simulation then rejected a guestbook `execute` (`#4002`), a context-rule rename
 (`#4002`), and an `add_signer` with no signatures (`#4003`). The RPC reports all
 three only as `Error(Auth, InvalidAction)`; the policy's code is in the
-diagnostic events, so a client that wants to show it has to read them.
+diagnostic events, so a client that wants to show it has to read them. The
+policy now stays on that wallet's recovery rule, because the scope forbids
+`remove_policy`, so step one can't be reproduced on it.
 
 **Its deployment.** One shared testnet deployment, like the verifier, at
 `CAN35BRPYAVRX4CYLJPKE2IILJEBJUANBBSZLLLMFGI5YDQDOLAY3X3B`. Its wasm hash is
