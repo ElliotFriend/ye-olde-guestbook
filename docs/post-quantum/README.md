@@ -59,6 +59,30 @@ The parameter byte borrows Manatee Wallet's convention (the parameter set's
 number in hex). No standard registry defines it, and it never leaves our
 `key_data`, so a readable byte beat the COSE algorithm numbers or an X.509 OID.
 
+### One parameter set, for now
+
+Stellar has a host function for each of ML-DSA-44, -65, and -87. The verifier
+uses only ML-DSA-65, which
+[Choosing a setup](https://developers.stellar.org/docs/build/quantum-readiness/choosing-a-setup)
+calls "a common default." Every ML-DSA key the guestbook makes is ML-DSA-65,
+including the recovery key, so supporting the other two would add code that
+nothing calls.
+
+That page also says to build the account "so it can move to a higher parameter
+set later." The guestbook covers that in two ways:
+
+- **Each key records its parameter set.** The parameter byte is part of
+  `key_data`, and the verifier rejects any byte but `0x41`, so a key can't be
+  checked as the wrong set.
+- **Each set gets its own signer type.** In a smart account, a signer type is
+  `External(<verifier address>, key_data)`. An ML-DSA-87 verifier would be a
+  second contract at its own address, deployed next to this one, not in place
+  of it.
+
+Moving an account up never converts a key. A signature made with one parameter
+set doesn't verify against a key from another, so moving up means adding an
+ML-DSA-87 signer through the new verifier, then removing the ML-DSA-65 signer.
+
 ### No context string
 
 ML-DSA lets a signer bind an application "context" into every signature. The
