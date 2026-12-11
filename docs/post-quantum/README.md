@@ -366,20 +366,22 @@ phase.
 
 **Live check.** On testnet, on the spike wallet (which still uses the older
 verifier), with its recovery key alone, adding
-the policy to the recovery rule worked ([`1adea851…`](https://stellar.expert/explorer/testnet/tx/1adea85191e27ec17bbcb479daa4bbaaa5885e588b17a7d8a83ef5e145049a35)),
-and so did `add_signer` ([`dc78e536…`](https://stellar.expert/explorer/testnet/tx/dc78e5367ccb1331892cbc0760a131ef4d2e553a40cbfba8033ad03b8a4e4743))
-and `remove_signer` ([`21f3fcdf…`](https://stellar.expert/explorer/testnet/tx/21f3fcdfa25c1ef9384b9096e5a776fedf9998ab725e73b3ddeb3282a2931588)).
+the policy to a new recovery rule worked ([`10159ec0…`](https://stellar.expert/explorer/testnet/tx/10159ec0c0c4cd2fa68cd7d1c574857118ee18ce5b841614992c2cbc48b0402d)),
+and so did `add_signer` ([`4c156ac9…`](https://stellar.expert/explorer/testnet/tx/4c156ac9444931692e8a5712306c4fa37ceb25b74f606fbffd8994d5abe3ce1b))
+and `remove_signer` ([`5d6e6c59…`](https://stellar.expert/explorer/testnet/tx/5d6e6c59dced1bd1d2e9e3c906cf6c9726f53b17cc13a6ae48dd39f601e0f48b)).
 Simulation then rejected a guestbook `execute` (`#4002`), a context-rule rename
 (`#4002`), and an `add_signer` with no signatures (`#4003`). The RPC reports all
 three only as `Error(Auth, InvalidAction)`; the policy's code is in the
 diagnostic events, so a client that wants to show it has to read them. The
 policy now stays on that wallet's recovery rule: the recovery key can't remove
 it, because the scope forbids `remove_policy`, though the owner (rule 0) still
-could. Step one can't be repeated on that rule.
+could. Step one can't be repeated on that rule. (An earlier deployment, from before
+the signer check compared membership instead of counts, is superseded and
+unused.)
 
 **Its deployment.** One shared testnet deployment, like the verifier, at
-`CAN35BRPYAVRX4CYLJPKE2IILJEBJUANBBSZLLLMFGI5YDQDOLAY3X3B`. Its wasm hash is
-`9c3b5c3b50f418c412b570d517de2989e3c0f25edb1aee1d038ae86a5034fc17`, and
+`CDBC6OXUBOAGYGKDFQD353B45LFC3F4DPIRJWKU33LY7P3VZPHTSL2CI`. Its wasm hash is
+`d87242ab1c87c2d0c7969b8940631cc99f73a7675062c31673ab833d86ab3bb7`, and
 `.env.example` has the address. Accounts name the policy by address, so
 **don't redeploy to fix an expired one**: a rule pointing at a dead policy
 can't authorize anything. Restore the code by this published hash, as in "One
