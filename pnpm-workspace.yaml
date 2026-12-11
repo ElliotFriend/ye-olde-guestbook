@@ -6,3 +6,6 @@ allowBuilds:
 
 minimumReleaseAgeExclude:
   - smart-account-kit@0.11.1
+
+patchedDependencies:
+  smart-account-kit@0.11.1: patches/smart-account-kit@0.11.1.patch

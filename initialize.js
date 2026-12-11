@@ -88,10 +88,22 @@ function deploy(wasm) {
 // guestbook's constructor arguments anyway.
 const DEPLOYED_CONTRACTS = ['ye_olde_guestbook'];
 
+// The wasm files to deploy, in `DEPLOYED_CONTRACTS` terms. Throws when one was
+// not built, rather than quietly deploying fewer contracts than we need.
+function wasmsToDeploy(wasms) {
+    const selected = wasms.filter((wasm) => DEPLOYED_CONTRACTS.includes(filenameNoExtension(wasm)));
+    const found = selected.map(filenameNoExtension);
+    const missing = DEPLOYED_CONTRACTS.filter((name) => !found.includes(name));
+    if (missing.length > 0) {
+        throw new Error(
+            `No built wasm found for: ${missing.join(', ')}. Check that \`stellar contract build\` succeeded.`,
+        );
+    }
+    return selected;
+}
+
 function deployAll() {
-    return wasmFiles()
-        .filter((wasm) => DEPLOYED_CONTRACTS.includes(filenameNoExtension(wasm)))
-        .map(deploy);
+    return wasmsToDeploy(wasmFiles()).map(deploy);
 }
 
 function bind(contract) {
@@ -127,11 +139,16 @@ function importContract({ packageName }) {
 
     mkdirSync(outputDir, { recursive: true });
 
+    const network = process.env.STELLAR_NETWORK;
     const importContent =
         `import { Client, networks } from '${packageName}';\n` +
-        `import { PUBLIC_STELLAR_RPC_URL } from '$app/env/public';\n\n` +
+        `import { PUBLIC_STELLAR_RPC_URL, PUBLIC_GUESTBOOK_CONTRACT_ID } from '$app/env/public';\n\n` +
+        `// An optional env override (for a dev guestbook) wins over the bindings' ID.\n` +
+        `export const GUESTBOOK_CONTRACT_ID: string =\n` +
+        `    PUBLIC_GUESTBOOK_CONTRACT_ID || networks.${network}.contractId;\n\n` +
         `export default new Client({\n` +
-        `    ...networks.${process.env.STELLAR_NETWORK},\n` +
+        `    ...networks.${network},\n` +
+        `    contractId: GUESTBOOK_CONTRACT_ID,\n` +
         `    rpcUrl: PUBLIC_STELLAR_RPC_URL,\n` +
         `});\n`;
 

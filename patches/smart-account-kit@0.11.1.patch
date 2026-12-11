@@ -1,0 +1,143 @@
+diff --git a/dist/index.d.ts b/dist/index.d.ts
+index 30d85fe90019bc9b7c1c4e8ceb1659513c754bf5..c920323ed502a51edaa31856bffbe9b0da2c4d38 100644
+--- a/dist/index.d.ts
++++ b/dist/index.d.ts
+@@ -9,7 +9,7 @@
+ export { SmartAccountKit } from "./kit.js";
+ export type { SignerManager, ContextRuleManager, PolicyManager, CredentialManager, MultiSignerManager, MultiSignerOptions, } from "./kit.js";
+ export { ExternalSignerManager, type ExternalSigner, type WalletStorage, } from "./external-signers.js";
+-export type { SmartAccountConfig, PolicyConfig, StoredCredential, StoredSession, CredentialDeploymentStatus, StorageAdapter, CreateWalletResult, ConnectWalletResult, TransactionResult, TransactionSuccess, TransactionFailure, SubmissionOptions, SubmissionMethod, ExternalWalletAdapter, ConnectedWallet, SelectedSigner, SignOptions, SubmitOptions, SignAndSubmitOptions, ResolveContextRuleIds, } from "./types.js";
++export type { SmartAccountConfig, PolicyConfig, StoredCredential, StoredSession, CredentialDeploymentStatus, StorageAdapter, CreateWalletResult, ConnectWalletResult, TransactionResult, TransactionSuccess, TransactionFailure, SubmissionOptions, SubmissionMethod, ExternalWalletAdapter, ConnectedWallet, SelectedSigner, SignOptions, SubmitOptions, SignAndSubmitOptions, ResolveContextRuleIds, CosignAuthEntryInput, CosignedSignature, } from "./types.js";
+ export type { Signer as ContractSigner, ContextRule, ContextRuleType, AuthPayload, } from "smart-account-kit-bindings";
+ export type { WebAuthnSigData, SimpleThresholdAccountParams, WeightedThresholdAccountParams, SpendingLimitAccountParams, SpendingLimitData, SpendingEntry, } from "./contract-types.js";
+ export { MemoryStorage, LocalStorageAdapter, IndexedDBStorage, } from "./storage/index.js";
+diff --git a/dist/kit/webauthn-ops.d.ts b/dist/kit/webauthn-ops.d.ts
+index c2ca434f95dd9ad1a31bcac00417e68e3685ae7f..66ad3b8d3e38950641956cde6068caf29921b7af 100644
+--- a/dist/kit/webauthn-ops.d.ts
++++ b/dist/kit/webauthn-ops.d.ts
+@@ -1,6 +1,6 @@
+ import type { AuthenticationResponseJSON, RegistrationResponseJSON, PublicKeyCredentialCreationOptionsJSON, PublicKeyCredentialRequestOptionsJSON } from "@simplewebauthn/browser";
+ import { rpc, xdr } from "@stellar/stellar-sdk";
+-import type { StorageAdapter } from "../types.js";
++import type { SmartAccountConfig, StorageAdapter } from "../types.js";
+ import type { Client as SmartAccountClient, Signer as ContractSigner } from "smart-account-kit-bindings";
+ import type { AuthDigestScheme, UpgradeTargetPolicy } from "./auth-digest-scheme.js";
+ type WebAuthnDeps = {
+@@ -28,6 +28,8 @@ type SignAuthEntryDeps = WebAuthnDeps & UpgradeTargetPolicy & {
+     rpc: rpc.Server;
+     timeoutInSeconds: number;
+     resolveAuthDigestScheme: (contractId: string) => Promise<AuthDigestScheme>;
++    // guestbook patch: optional cosign hook.
++    cosignAuthEntry?: SmartAccountConfig["cosignAuthEntry"];
+ };
+ export declare function createPasskey(deps: WebAuthnDeps, appName: string, userName: string, authenticatorSelection?: {
+     authenticatorAttachment?: "platform" | "cross-platform";
+diff --git a/dist/kit/webauthn-ops.js b/dist/kit/webauthn-ops.js
+index da0e45a62de89c2600d5fa27b581e3b94b32f165..74d8fd40bcd17f0c47190e6948bd248d1eb5dfcf 100644
+--- a/dist/kit/webauthn-ops.js
++++ b/dist/kit/webauthn-ops.js
+@@ -114,6 +114,20 @@ export async function signAuthEntry(deps, entry, options) {
+     };
+     authPayload.context_rule_ids = contextRuleIds;
+     upsertAuthPayloadSigner(authPayload, signer, buildWebAuthnSignatureBytes(webAuthnSigData));
++    // guestbook patch: let the app add extra signatures over the same digest the
++    // passkey just signed. Errors propagate, so nothing is signed or submitted.
++    // Known limit: multiSigners calls signAuthEntry once per passkey, so with two
++    // passkeys the hook runs twice, and the second passkey's PRF derives a
++    // different key. The app has one passkey per account, so this does not arise.
++    const cosigned = (await deps.cosignAuthEntry?.({
++        authDigest,
++        contractId,
++        contextRuleIds,
++        assertion: authResponse,
++    })) ?? [];
++    for (const { signer: cosigner, signature } of cosigned) {
++        upsertAuthPayloadSigner(authPayload, cosigner, signature);
++    }
+     normalizedEntry = withUpdatedAddressCredentials(normalizedEntry, {
+         signatureExpirationLedger: expiration,
+         signature: writeAuthPayload(authPayload),
+diff --git a/dist/kit.d.ts b/dist/kit.d.ts
+index e54b240d1ba3d2d5baf54d8025b27c1456b4aa19..61a79432189664de91104807ba67285fae0a0670 100644
+--- a/dist/kit.d.ts
++++ b/dist/kit.d.ts
+@@ -80,6 +80,7 @@ export declare class SmartAccountKit {
+     readonly acceptedBirthWasmHashes: readonly string[];
+     /** Authorization digest scheme per account WASM hash, lowercase hex. */
+     private readonly authDigestSchemes;
++    private readonly cosignAuthEntry;
+     private readonly webauthnVerifierAddress;
+     /** Deployed Ed25519 verifier contract address, if configured. */
+     readonly ed25519VerifierAddress?: string;
+diff --git a/dist/kit.js b/dist/kit.js
+index 8324419ac4536e400b413103c95861ce4425f336..51d3da5ca693fb454575794e635dfee43306c42b 100644
+--- a/dist/kit.js
++++ b/dist/kit.js
+@@ -101,6 +101,8 @@ export class SmartAccountKit {
+     acceptedBirthWasmHashes;
+     /** Authorization digest scheme per account WASM hash, lowercase hex. */
+     authDigestSchemes;
++    // guestbook patch: optional hook that adds extra signatures to the auth payload.
++    cosignAuthEntry;
+     webauthnVerifierAddress;
+     /** Deployed Ed25519 verifier contract address, if configured. */
+     ed25519VerifierAddress;
+@@ -283,6 +285,8 @@ export class SmartAccountKit {
+             ? config.acceptedBirthWasmHashes
+             : [config.accountWasmHash]).map((h) => h.toLowerCase());
+         this.authDigestSchemes = buildAuthDigestSchemeTable(config.authDigestSchemes);
++        // guestbook patch: keep the cosign hook for signAuthEntryInternal.
++        this.cosignAuthEntry = config.cosignAuthEntry;
+         this.webauthnVerifierAddress = config.webauthnVerifierAddress;
+         this.ed25519VerifierAddress = config.ed25519VerifierAddress;
+         this.defaultPolicies = config.defaultPolicies;
+@@ -958,6 +962,8 @@ export class SmartAccountKit {
+             acceptedWasmHashes: this.acceptedWasmHashes,
+             authDigestSchemes: this.authDigestSchemes,
+             resolveAuthDigestScheme: (contractId) => this.resolveAuthDigestScheme(contractId),
++            // guestbook patch: pass the cosign hook to signAuthEntry.
++            cosignAuthEntry: this.cosignAuthEntry,
+         }, entry, options);
+     }
+     /** @internal */
+diff --git a/dist/types.d.ts b/dist/types.d.ts
+index 5f96df317e5ea5dfa57e2bb222fade7967ec5f35..19f80becc5b4eeba09cb2195c7d8bbff4988bb19 100644
+--- a/dist/types.d.ts
++++ b/dist/types.d.ts
+@@ -6,6 +6,7 @@
+  */
+ import type { AuthenticationResponseJSON, RegistrationResponseJSON, AuthenticatorTransportFuture, PublicKeyCredentialCreationOptionsJSON, PublicKeyCredentialRequestOptionsJSON } from "@simplewebauthn/browser";
+ import type { xdr } from "@stellar/stellar-sdk";
++import type { Signer as ContractSigner } from "smart-account-kit-bindings";
+ import type { SmartAccountError } from "./errors.js";
+ import type { WalletStorage } from "./external-signers.js";
+ import type { AuthDigestScheme } from "./kit/auth-digest-scheme.js";
+@@ -125,6 +126,9 @@ export interface SmartAccountConfig {
+      * - `preimage-v1`: builds that include it.
+      */
+     authDigestSchemes?: Record<string, AuthDigestScheme>;
++    // guestbook patch: called after the passkey signs an auth entry; the returned
++    // signatures are added to the same auth payload.
++    cosignAuthEntry?: (input: CosignAuthEntryInput) => Promise<CosignedSignature[]>;
+     /**
+      * Horizon URL for immutable transaction history after RPC retention expires.
+      * Known public networks use the official Horizon service by default.
+@@ -545,4 +549,18 @@ export interface SelectedSigner {
+     /** The original contract Signer object (optional, for advanced use cases) */
+     signer?: unknown;
+ }
++// guestbook patch: types for the cosignAuthEntry hook.
++export interface CosignAuthEntryInput {
++    /** The digest the passkey just signed. */
++    authDigest: Uint8Array;
++    contractId: string;
++    contextRuleIds: number[];
++    /** The passkey's get() response. */
++    assertion: AuthenticationResponseJSON;
++}
++export interface CosignedSignature {
++    signer: ContractSigner;
++    signature: Uint8Array;
++}
++
+ //# sourceMappingURL=types.d.ts.map
