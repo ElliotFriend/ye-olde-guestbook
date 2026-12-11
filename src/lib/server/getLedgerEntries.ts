@@ -1,5 +1,6 @@
 import { rpc } from '#lib/stellar/rpc.js';
-import { networks, type Message } from 'ye-olde-guestbook';
+import type { Message } from 'ye-olde-guestbook';
+import { GUESTBOOK_CONTRACT_ID } from '#lib/contracts/ye-olde-guestbook.js';
 import { Address, Contract, xdr, scValToNative } from '@stellar/stellar-sdk';
 
 interface MessageWithIndex extends Message {
@@ -7,9 +8,7 @@ interface MessageWithIndex extends Message {
 }
 
 export async function getMessageCount() {
-    const result = await rpc.getLedgerEntries(
-        new Contract(networks.testnet.contractId).getFootprint(),
-    );
+    const result = await rpc.getLedgerEntries(new Contract(GUESTBOOK_CONTRACT_ID).getFootprint());
 
     const instance = contractData(result.entries[0].val).val;
     if (instance.type !== 'scvContractInstance') {
@@ -71,7 +70,7 @@ function contractData(data: xdr.LedgerEntryData): xdr.ContractDataEntry {
 function buildMessageLedgerKey(messageId: number) {
     const ledgerKey = xdr.LedgerKey.contractData(
         new xdr.LedgerKeyContractData({
-            contract: new Address(networks.testnet.contractId).toScAddress(),
+            contract: new Address(GUESTBOOK_CONTRACT_ID).toScAddress(),
             key: xdr.ScVal.scvVec([xdr.ScVal.scvSymbol('Message'), xdr.ScVal.scvU32(messageId)]),
             durability: xdr.ContractDataDurability.persistent,
         }),
