@@ -181,6 +181,9 @@ settings:
   autoInstallPeers: true
   excludeLinksFromLockfile: false
 
+patchedDependencies:
+  smart-account-kit@0.11.1: 902f517a1e7308d6456fd6bb36d5beae5e9070c9bee6138af154699fe20df708
+
 importers:
 
   .:
@@ -205,7 +208,7 @@ importers:
         version: 4.3.5(vite@8.4.2(@types/node@26.6.11)(jiti@2.7.0))
       smart-account-kit:
         specifier: ^0.11.1
-        version: 0.11.1(debug@4.4.3)
+        version: 0.11.1(patch_hash=902f517a1e7308d6456fd6bb36d5beae5e9070c9bee6138af154699fe20df708)(debug@4.4.3)
     devDependencies:
       '@eslint/compat':
         specifier: ^2.1.1
@@ -3549,7 +3552,7 @@ snapshots:
     dependencies:
       '@stellar/stellar-sdk': 17.5.0(debug@4.4.3)
 
-  smart-account-kit@0.11.1(debug@4.4.3):
+  smart-account-kit@0.11.1(patch_hash=902f517a1e7308d6456fd6bb36d5beae5e9070c9bee6138af154699fe20df708)(debug@4.4.3):
     dependencies:
       '@simplewebauthn/browser': 13.3.0
       '@stellar/stellar-sdk': 17.5.0(debug@4.4.3)
