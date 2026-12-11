@@ -22,8 +22,10 @@
 //! "every rule signer must sign" check and leaves it to the policy, which is
 //! handed only the rule signers that actually signed. A policy checking just
 //! the function name would let anyone call `add_signer` with an empty
-//! signature map. So `enforce` requires every signer of the rule to be
-//! authenticated, which is what makes the recovery key required at all.
+//! signature map. So `enforce` requires every signer of the rule to appear
+//! among the authenticated signers (a membership check, not a count, so it
+//! doesn't depend on how a given account version filters that list), which is
+//! what makes the recovery key required at all.
 //!
 //! ## Lifetime
 //!
@@ -90,8 +92,10 @@ impl RecoveryScopePolicy {
         if context_rule.signers.is_empty() {
             panic_with_error!(&e, RecoveryScopeError::RuleHasNoSigners);
         }
-        if authenticated_signers.len() != context_rule.signers.len() {
-            panic_with_error!(&e, RecoveryScopeError::SignersMissing);
+        for rule_signer in context_rule.signers.iter() {
+            if !authenticated_signers.contains(&rule_signer) {
+                panic_with_error!(&e, RecoveryScopeError::SignersMissing);
+            }
         }
 
         let Context::Contract(call) = context else {

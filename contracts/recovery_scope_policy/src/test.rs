@@ -150,6 +150,24 @@ fn enforce_rejects_partial_signers() {
 }
 
 #[test]
+fn enforce_rejects_a_stranger_in_place_of_a_rule_signer() {
+    // Same length as the rule's signer list, but one authenticated signer is
+    // not on the rule and one rule signer is missing.
+    let (env, client, account) = setup();
+    let a = signer(&env, 1);
+    let r = rule(&env, &account, vec![&env, a.clone(), signer(&env, 2)]);
+    assert_eq!(
+        client.try_enforce(
+            &call(&env, &account, "add_signer"),
+            &vec![&env, a, signer(&env, 3)],
+            &r,
+            &account
+        ),
+        Err(Ok(RecoveryScopeError::SignersMissing.into()))
+    );
+}
+
+#[test]
 fn enforce_rejects_rule_without_signers() {
     let (env, client, account) = setup();
     let r = rule(&env, &account, Vec::new(&env));
