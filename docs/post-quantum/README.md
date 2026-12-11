@@ -338,17 +338,17 @@ the rule has this policy, the account asks the policy about every call under
 the rule, and the policy accepts only a call to the account itself that is
 `add_signer`, `remove_signer`, or `batch_add_signer`. `execute`, `upgrade`, and
 the context-rule and policy functions are rejected with a contract error
-(`#4002` for a disallowed function, `#4001` for any context that isn't a
-contract call to the account itself, such as a call to another contract or a
-create-contract call).
+(`#4002` for a disallowed function). It also refuses any context that isn't a
+contract call to the account itself with `#4001`, but that is defense in
+depth: the install check below forces a `CallContract(<account>)` rule, so the
+account rejects other contexts before they reach the policy.
 
 It also checks that every signer of the rule signed. OpenZeppelin's smart
 account (stellar-accounts v0.8.0) normally requires that itself, but skips the
 check on any rule that has policies and leaves it to the policy. A policy that
 looked only at the function name would let anyone call `add_signer` with an
-empty signature map. So `enforce` compares the number of signers that
-authenticated with the number the rule holds, and fails with `#4003` if any
-are missing. A rule with no signers is refused outright (`#4004`).
+empty signature map. So `enforce` requires every signer of the rule to be among
+the signers that authenticated, and fails with `#4003` if any is missing. A rule with no signers is refused outright (`#4004`).
 
 `install` has checks too: the rule must be a `CallContract` rule for the
 installing account (`#4005` otherwise) and must have at least one signer
@@ -373,8 +373,9 @@ Simulation then rejected a guestbook `execute` (`#4002`), a context-rule rename
 (`#4002`), and an `add_signer` with no signatures (`#4003`). The RPC reports all
 three only as `Error(Auth, InvalidAction)`; the policy's code is in the
 diagnostic events, so a client that wants to show it has to read them. The
-policy now stays on that wallet's recovery rule, because the scope forbids
-`remove_policy`, so step one can't be reproduced on it.
+policy now stays on that wallet's recovery rule: the recovery key can't remove
+it, because the scope forbids `remove_policy`, though the owner (rule 0) still
+could. Step one can't be repeated on that rule.
 
 **Its deployment.** One shared testnet deployment, like the verifier, at
 `CAN35BRPYAVRX4CYLJPKE2IILJEBJUANBBSZLLLMFGI5YDQDOLAY3X3B`. Its wasm hash is
