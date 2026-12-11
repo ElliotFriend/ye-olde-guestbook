@@ -89,6 +89,7 @@ can upgrade).
 ### Task 1: Branch, crate skeleton, and fixtures
 
 **Files:**
+
 - Create: `contracts/mldsa_verifier/Cargo.toml`
 - Create: `contracts/mldsa_verifier/src/lib.rs` (empty contract struct only)
 - Create: `contracts/mldsa_verifier/fixtures/generate.mjs`
@@ -96,6 +97,7 @@ can upgrade).
 - Modify: `package.json` (add `@noble/post-quantum` devDependency)
 
 **Interfaces:**
+
 - Produces fixture files read by Task 2 with `include_bytes!`:
   - `pk.bin` (1952 bytes): `ml_dsa65.keygen(32 × 0x01).publicKey`
   - `pk_other.bin` (1952 bytes): `ml_dsa65.keygen(32 × 0x02).publicKey`
@@ -153,12 +155,14 @@ git commit -m "test(verifier): add ML-DSA-65 fixtures and verifier crate skeleto
 ### Task 2: Verifier contract
 
 **Files:**
+
 - Modify: `contracts/mldsa_verifier/src/lib.rs`
 - Create: `contracts/mldsa_verifier/src/test.rs`
 - Create: `contracts/mldsa_verifier/fixtures/acvp_*.bin` and a note on the source
 - Create: `docs/post-quantum/README.md`
 
 **Interfaces:**
+
 - Consumes: fixtures from Task 1.
 - Produces (the OZ verifier interface, called through `Val` arguments by the
   account):
@@ -203,6 +207,7 @@ scratch build). A bad signature traps in the host, so those tests assert only
 **ACVP vectors** (from `usnistgov/ACVP-Server`, `gen-val/json-files/`; all
 ML-DSA-65, `signatureInterface: "external"`, `preHash: "pure"`, empty
 `context`):
+
 - **Passing:** sigVer has no passing empty-context ML-DSA-65 case, so take a
   known-good signature from `ML-DSA-sigGen-FIPS204/internalProjection.json`,
   tgId 3, tcId 45 (`pk` from that group, `message`, `signature`). tgId 15, tcId
@@ -257,6 +262,7 @@ git commit -m "feat(verifier): add ML-DSA-65 verifier contract for smart account
 ### Task 3: Deploy the shared verifier, and keep setup guestbook-only
 
 **Files:**
+
 - Modify: `initialize.js`
 - Modify: `.env.example`, `.env`
 - Modify: `docs/post-quantum/README.md` (The verifier section)
@@ -264,6 +270,7 @@ git commit -m "feat(verifier): add ML-DSA-65 verifier contract for smart account
   (the verifier's "Deployment" bullet and goal 5)
 
 **Interfaces:**
+
 - Consumes: `target/wasm32v1-none/release/mldsa_verifier.wasm` from Task 2.
 - Produces: `PUBLIC_MLDSA_VERIFIER_ADDRESS` in `.env.example` and `.env`, read
   in Phase 2 through `$app/env/public`, and used by the spike.
@@ -368,12 +375,14 @@ values from the repo root; the shared verifier from Task 3
 ### Task 4: Spike harness and ML-DSA signer
 
 **Files:**
+
 - Create: `scratchpad/spike/package.json` (`"type": "module"`, resolves
   dependencies from the repo root)
 - Create: `scratchpad/spike/mldsa-signer.mjs`
 - Create: `scratchpad/spike/NOTES.md`
 
 **Interfaces:**
+
 - Produces `class MlDsaSigner implements AuthDigestSigner` (the kit's interface
   in `smart-account-kit/dist/signers.d.ts`):
   - `static fromSeed(seed: Uint8Array, verifierAddress: string): MlDsaSigner`
@@ -385,7 +394,7 @@ values from the repo root; the shared verifier from Task 3
   kit's `Ed25519Signer`.
 
 - [ ] **Step 1: Write `MlDsaSigner`** and a `check-verifier.mjs` that simulates
-  `verify(digest, keyData, signAuthDigest(digest))` on the deployed verifier.
+      `verify(digest, keyData, signAuthDigest(digest))` on the deployed verifier.
 
 - [ ] **Step 2: Run it**
 
@@ -406,10 +415,12 @@ account would lock the spike out of `kit.upgrade`, `signAndSubmitAdmin`, and
 hundreds of bytes, not 64).
 
 **Files:**
+
 - Create: `scratchpad/spike/soft-authenticator.mjs`
 - Create: `scratchpad/spike/account-spike.mjs` (or one script per step)
 
 **Interfaces:**
+
 - Consumes: `MlDsaSigner` (Task 4), `PUBLIC_MLDSA_VERIFIER_ADDRESS` and
   `DEV_GUESTBOOK` (Task 3). Every "guestbook" below means `DEV_GUESTBOOK`.
 - `soft-authenticator.mjs` exports `startRegistration(options)` and
@@ -430,35 +441,35 @@ within a couple of focused attempts, stop and report: the fallback is to run
 Steps 1 to 6 from the Task 6 page with a real passkey, which is Elliot's call.
 
 - [ ] **Step 1: Create a legacy wallet.** `createWallet` on `1b5f4534…`, then
-  `connectWallet` with a fresh kit instance. Record the address and every rule.
+      `connectWallet` with a fresh kit instance. Record the address and every rule.
 - [ ] **Step 2: Upgrade it.** `kit.upgrade(c514d35e…)` then
-  `signAndSubmitAdmin`. _Question 3:_ do rules survive intact, does the kit
-  switch to the `preimage-v1` digest, and does `connectWallet` still work from a
-  kit configured with `accountWasmHash: c514d35e…`?
+      `signAndSubmitAdmin`. _Question 3:_ do rules survive intact, does the kit
+      switch to the `preimage-v1` digest, and does `connectWallet` still work from a
+      kit configured with `accountWasmHash: c514d35e…`?
 - [ ] **Step 3: Add the recovery rule** under rule 0, signed by the passkey
-  through `signAndSubmitAdmin`:
-  `add_context_rule(CallContract(<account>), "recovery", None, [External(mldsaVerifier, recoveryKeyData)], {})`
-  (the third argument is `valid_until: Option<u32>`). The recovery key comes
-  from `MlDsaSigner.fromSeed` with a random seed kept in memory only.
+      through `signAndSubmitAdmin`:
+      `add_context_rule(CallContract(<account>), "recovery", None, [External(mldsaVerifier, recoveryKeyData)], {})`
+      (the third argument is `valid_until: Option<u32>`). The recovery key comes
+      from `MlDsaSigner.fromSeed` with a random seed kept in memory only.
 - [ ] **Step 4: Add ML-DSA to rule 0.**
-  `add_signer(0, External(mldsaVerifier, keyData))`, same route. _Question 4
-  (add_signer side):_ confirm `batch_canonicalize_key` appears in the
-  simulation's invocation tree, and that a 33-byte `key_data` is rejected. Then
-  run `connectWallet` again: the design depends on kit login working once rule
-  0 has two signers.
+      `add_signer(0, External(mldsaVerifier, keyData))`, same route. _Question 4
+      (add_signer side):_ confirm `batch_canonicalize_key` appears in the
+      simulation's invocation tree, and that a 33-byte `key_data` is rejected. Then
+      run `connectWallet` again: the design depends on kit login working once rule
+      0 has two signers.
 - [ ] **Step 5: Write to the guestbook with both signers**
-  (`contextRuleIds: [0]`). The kit only signs with the passkey, so add the
-  ML-DSA entry to the `AuthPayload` by hand after `signAuthEntry` and before
-  re-simulation (a preview of the Phase 2 patch). Record where that hook had to
-  go. Submit to RPC with `pq-spike` as the transaction source. Record CPU
-  instructions, transaction size in bytes, resource fee, and total fee. Then
-  confirm the passkey alone is rejected on rule 0.
+      (`contextRuleIds: [0]`). The kit only signs with the passkey, so add the
+      ML-DSA entry to the `AuthPayload` by hand after `signAuthEntry` and before
+      re-simulation (a preview of the Phase 2 patch). Record where that hook had to
+      go. Submit to RPC with `pq-spike` as the transaction source. Record CPU
+      instructions, transaction size in bytes, resource fee, and total fee. Then
+      confirm the passkey alone is rejected on rule 0.
 - [ ] **Step 6: Exercise the recovery rule.** _Question 6:_ which signing route
-  works for the recovery key? `signAuthEntryWithSigners` refuses mutations, and
-  `adminOperation`'s `SelectedSigner` accepts only `passkey`, `wallet`, or
-  `ed25519` (`types.d.ts`), so expect a hand-built `AuthPayload` using
-  `computeEntryAuthDigest` with `contextRuleIds: [<recovery rule id>]`. Record
-  the route. Then, signed by the recovery key alone under the recovery rule:
+      works for the recovery key? `signAuthEntryWithSigners` refuses mutations, and
+      `adminOperation`'s `SelectedSigner` accepts only `passkey`, `wallet`, or
+      `ed25519` (`types.d.ts`), so expect a hand-built `AuthPayload` using
+      `computeEntryAuthDigest` with `contextRuleIds: [<recovery rule id>]`. Record
+      the route. Then, signed by the recovery key alone under the recovery rule:
   - `add_signer(0, <a second ML-DSA key>)`: expect success.
   - `remove_signer(0, <its signer_id>)` (the argument is a `u32` id, read from
     the rule): expect success.
@@ -472,16 +483,17 @@ Steps 1 to 6 from the Task 6 page with a real passkey, which is Elliot's call.
     and the spec's "signer management only" claim is false. Record it and flag
     it to Elliot in Task 7; don't redesign the rule in this plan.
 - [ ] **Step 7: Submit through Channels.** Rebuild Step 5's transaction shape
-  and send it through the relayer (`PRIVATE_RELAYER_BASE_URL` and
-  `PRIVATE_RELAYER_API_KEY` from `.env`, the same request
-  `src/routes/api/send` makes). _Question:_ accepted? Record the size and any
-  error verbatim.
+      and send it through the relayer (`PRIVATE_RELAYER_BASE_URL` and
+      `PRIVATE_RELAYER_API_KEY` from `.env`, the same request
+      `src/routes/api/send` makes). _Question:_ accepted? Record the size and any
+      error verbatim.
 
 ### Task 6: PRF probe (Elliot runs it on his devices)
 
 Answers spec open question 1 and the PRF stability risk, with real providers.
 
 **Files:**
+
 - Create: `scratchpad/spike/web/index.html`, `scratchpad/spike/web/main.js`
 
 Served with `pnpm exec vite scratchpad/spike/web` from the repo root. On this
@@ -493,7 +505,7 @@ whole test session, because the rpId is the hostname and passkeys are bound to
 it.
 
 - [ ] **Step 1: Build the probe page.** Each button prints one result line,
-  tagged with `provider`, `device`, `browser`, and `OS` fields Elliot types in:
+      tagged with `provider`, `device`, `browser`, and `OS` fields Elliot types in:
   - **Create with PRF:** `create()` with `prf: { eval: { first: utf8("ye-olde-guestbook/prf/v1") } }`
     and `userVerification: "required"`. Shows `prf.enabled` and whether output
     came back from `create()`.
@@ -506,36 +518,37 @@ it.
     Never print PRF output or seeds.
   - **Derive twice:** two separate `get()` calls; prints `match` or `differ`.
 - [ ] **Step 2: Smoke-test it** in Chrome with Google Password Manager on this
-  Mac, and through the tunnel URL once.
+      Mac, and through the tunnel URL once.
 - [ ] **Step 3: Hand it to Elliot** with the run commands and a results table
-  for `NOTES.md`. Rows: iCloud Keychain, Google Password Manager, 1Password,
-  and any others he has. Columns: PRF at `create()`; PRF at `get()` on a passkey
-  created _without_ PRF; derive-twice result; and the fingerprint on a second
-  device after the passkey syncs (it should equal the first device's). Wait for
-  his results before Task 7.
+      for `NOTES.md`. Rows: iCloud Keychain, Google Password Manager, 1Password,
+      and any others he has. Columns: PRF at `create()`; PRF at `get()` on a passkey
+      created _without_ PRF; derive-twice result; and the fingerprint on a second
+      device after the passkey syncs (it should equal the first device's). Wait for
+      his results before Task 7.
 
 ### Task 7: Findings
 
 **Files:**
+
 - Modify: `docs/post-quantum/README.md`
 - Modify: `docs/superpowers/specs/2026-12-10-post-quantum-smart-accounts-design.md` (open questions only)
 
 - [ ] **Step 1: Write the findings into the case study.** Fill **Costs** with
-  Task 4 and 5 numbers (noting the software authenticator, whose WebAuthn
-  payload is close to, not identical to, a real provider's), and add a **Spike findings**
-  section: one short paragraph per open question, with transaction hashes on
-  testnet Stellar Expert. Include the PRF results table from Task 6.
+      Task 4 and 5 numbers (noting the software authenticator, whose WebAuthn
+      payload is close to, not identical to, a real provider's), and add a **Spike findings**
+      section: one short paragraph per open question, with transaction hashes on
+      testnet Stellar Expert. Include the PRF results table from Task 6.
 - [ ] **Step 2: Mark answers in the spec.** Under "Open questions", append
-  "Answered (spike, 2026-12-…): …" to each answered item, with a pointer to the
-  case study section. Don't rewrite the design. If an answer contradicts the
-  design (for example, Channels rejects the transactions, `CallContract(self)`
-  doesn't match, or the recovery key can `execute`), flag it to Elliot instead
-  of choosing. Mark question 5 as deferred to the recovery phase.
+      "Answered (spike, 2026-12-…): …" to each answered item, with a pointer to the
+      case study section. Don't rewrite the design. If an answer contradicts the
+      design (for example, Channels rejects the transactions, `CallContract(self)`
+      doesn't match, or the recovery key can `execute`), flag it to Elliot instead
+      of choosing. Mark question 5 as deferred to the recovery phase.
 - [ ] **Step 3: Draft upstream kit feedback** in `scratchpad/spike/kit-feedback.md`
-  (the recovery signing route, any kit workaround used). Don't post it; Elliot
-  decides.
+      (the recovery signing route, any kit workaround used). Don't post it; Elliot
+      decides.
 - [ ] **Step 4: Run** `pnpm lint` and `cargo test -p mldsa-verifier`.
-  Expected: both pass.
+      Expected: both pass.
 - [ ] **Step 5: Commit**
 
 ```bash
