@@ -5,8 +5,17 @@
 //! ML-DSA-65 (FIPS 204) signatures. A smart account uses it through an
 //! `External(<this contract>, key_data)` signer.
 //!
-//! It is stateless, with no admin and no upgrade path, so one deployment can
+//! It stores nothing, with no admin and no upgrade path, so one deployment can
 //! serve any number of accounts.
+//!
+//! ## Lifetime
+//!
+//! Every account that names this verifier depends on its address staying live.
+//! The constructor extends the instance and code to the network's maximum TTL,
+//! and every function tops them back up to the maximum once they've dropped
+//! more than a day below it. A verifier in use stays about one maximum TTL
+//! (around 180 days on testnet and mainnet) ahead of archival. One nobody calls
+//! for that long is archived, and has to be restored at the same address.
 //!
 //! ## Layouts
 //!
@@ -31,6 +40,10 @@
 //! 2. `sig_data` length;
 //! 3. `sha256(public_key)` against the hash in `key_data`;
 //! 4. the ML-DSA-65 signature itself, which traps in the host if it's invalid.
+//!
+//! So `verify` never returns `false`: an invalid signature traps instead.
+//! OpenZeppelin's smart account fails the authorization either way, but a
+//! custom caller that expects `false` gets a trap.
 
 #![no_std]
 
@@ -48,6 +61,8 @@ const KEY_DATA_LEN: u32 = KEY_HASH_LEN + 2;
 const PUBLIC_KEY_LEN: u32 = 1952;
 const SIGNATURE_LEN: u32 = 3309;
 const SIG_DATA_LEN: u32 = PUBLIC_KEY_LEN + SIGNATURE_LEN;
+
+const DAY_IN_LEDGERS: u32 = 17_280;
 
 #[contracterror]
 #[derive(Copy, Clone, Debug, Eq, PartialEq, PartialOrd, Ord)]
@@ -70,10 +85,18 @@ pub struct MlDsaVerifier;
 
 #[contractimpl]
 impl MlDsaVerifier {
+    /// Extend the instance and code to the maximum TTL. Takes no arguments, so
+    /// the contract still has no admin or settings.
+    pub fn __constructor(e: Env) {
+        let max = e.storage().max_ttl();
+        e.storage().instance().extend_ttl(max, max);
+    }
+
     /// Verify an ML-DSA-65 signature over `hash`. Returns `true` when valid.
     /// Malformed input fails with a [`VerifierError`], and an invalid
     /// signature traps in the host.
     pub fn verify(e: Env, hash: Bytes, key_data: Bytes, sig_data: Bytes) -> bool {
+        extend_ttl(&e);
         let key_hash = check_key_data(&e, &key_data);
 
         if sig_data.len() != SIG_DATA_LEN {
@@ -96,18 +119,31 @@ impl MlDsaVerifier {
 
     /// The canonical form of a key: the 32-byte public key hash.
     pub fn canonicalize_key(e: Env, key_data: Bytes) -> Bytes {
+        extend_ttl(&e);
         check_key_data(&e, &key_data)
     }
 
     /// [`Self::canonicalize_key`] for each key. One invalid key fails the
     /// whole call.
     pub fn batch_canonicalize_key(e: Env, key_data: Vec<Bytes>) -> Vec<Bytes> {
+        extend_ttl(&e);
         let mut keys = Vec::new(&e);
         for kd in key_data.iter() {
             keys.push_back(check_key_data(&e, &kd));
         }
         keys
     }
+}
+
+/// Extend the instance and code back to the maximum TTL once either has dropped
+/// more than a day below it. Above that, this is only a cheap check, so most
+/// calls pay nothing for it, and the call that crosses the line pays for about
+/// a day of rent.
+fn extend_ttl(e: &Env) {
+    let max = e.storage().max_ttl();
+    e.storage()
+        .instance()
+        .extend_ttl(max.saturating_sub(DAY_IN_LEDGERS), max);
 }
 
 /// Validate `key_data` and return its public key hash.
