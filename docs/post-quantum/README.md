@@ -230,13 +230,17 @@ to allow signer management only. On testnet, signed by the recovery key alone:
 > two. Any recovery key is as powerful as the whole account, and the docs will
 > say so.
 
-**For now, we document it.** The guestbook treats the recovery phrase as full
-control of the account, and says so wherever the phrase is shown. A tighter
-design is possible later: OpenZeppelin's `social_recovery` policy (new in
-stellar-contracts v0.9.0-rc.1) only lets a recovery rule add one new rule,
-after a delay the owner can cancel. A 1-of-1 "guardian" holding the ML-DSA
-recovery key could use it. That's a candidate for the recovery phase, not a
-decision yet.
+**What we're doing about it.** The guestbook treats the recovery phrase as
+full control of the account, and says so wherever the phrase is shown. Then
+two policy contracts narrow the recovery rule, in stages:
+
+1. **A scope policy**, next: it allows only signer changes on the account and
+   rejects `execute`. That stops the one-step drain, but not the two-step
+   takeover, and we'll say so.
+2. **A delayed-recovery policy**, with the recovery flow: the recovery key can
+   only queue a signer change, which takes effect after a delay the owner can
+   cancel. OpenZeppelin's `social_recovery` policy (stellar-contracts
+   v0.9.0-rc.1) is the model.
 
 ### Recovery signing goes around the kit
 

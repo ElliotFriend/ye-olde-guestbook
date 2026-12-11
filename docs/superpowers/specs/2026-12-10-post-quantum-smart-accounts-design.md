@@ -113,12 +113,13 @@ other developers doing the same migration.
    in its own rule, which can only call the account itself (signer management).
    _(Spike, 2026-12-11: false as stated. `CallContract(<account>)` also
    matches `execute`, and any rule that can add signers can take over the
-   account. See "Open questions". Decision (Elliot, 2026-12-11): for now,
-   document the recovery phrase as full control of the account. OZ's
-   `social_recovery` policy (v0.9.0-rc.1), with a delay the owner can cancel,
-   is a candidate for the recovery phase.)_
+   account. See "Open questions". Decision (Elliot, 2026-12-11): document the
+   recovery phrase as full control of the account, add a small scope policy
+   (phase 2.5) that blocks `execute` and other non-signer calls, and grow it
+   into a delayed-recovery policy in phase 5. See "Recovery rule policies".)_
 5. **A small ML-DSA verifier contract** lives in this repo, with tests and one
-   shared testnet deployment whose address is in `.env.example`.
+   shared testnet deployment whose address is in `.env.example`. A recovery
+   scope policy contract follows the same pattern (phase 2.5).
 6. **Documentation:** an in-repo case study written as the work happens, then a
    distilled chapter for the guestbook tutorial in stellar-docs, plus small
    Quantum Readiness hub edits.
@@ -274,6 +275,52 @@ and has no admin and no upgrade path.
   a testnet reset, which wipes the accounts too, means redeploying and updating
   the address.
 
+### On-chain: recovery rule policies (added 2026-12-11)
+
+The spike showed a `CallContract(<account>)` rule also matches `execute`, so a
+recovery key alone could act as the account anywhere. A rule that can add
+signers can always take over the account in two steps anyway, so the docs
+treat the recovery phrase as full control. Policies (OZ's `Policy` trait:
+`install`, `enforce`, and `uninstall`) narrow it in two stages, using OZ's
+v0.8.0 policies (`spending_limit`, `simple_threshold`, and
+`weighted_threshold`) as prior art.
+
+**Stage 1, `contracts/recovery_scope_policy` (phase 2.5).**
+
+- **What it allows:** `enforce` accepts only a `Context::Contract` whose
+  `contract` is the smart account itself and whose `fn_name` is `add_signer`,
+  `remove_signer`, or `batch_add_signer`. Anything else (`execute`, `upgrade`,
+  and the context-rule and policy functions) panics with a contract error.
+- **Shape:** stateless, like the verifier. `install` and `uninstall` store
+  nothing, there's no admin or upgrade path, and one shared testnet deployment
+  serves every account. `enforce` calls `smart_account.require_auth()`, as
+  OZ's policies do.
+- **Honest about its gap:** it blocks the one-step drain through `execute`,
+  but not the two-step takeover (add your own key to rule 0, then act). Its
+  doc comment, the case study, and the settings page copy say so.
+- **Timing:** it must be ready before phase 3, because the upgrade flow is
+  where recovery rules first reach real accounts. No account ever gets an
+  unrestricted recovery rule.
+
+**Stage 2, a delayed-recovery policy (phase 5).** The recovery key can only
+_queue_ a signer change, and it takes effect after a delay the owner can
+cancel. A rejected `enforce` discards its own state changes, so queueing has to
+be its own successful transaction. The likely shape, modeled on OZ's
+`social_recovery` (stellar-contracts v0.9.0-rc.1):
+
+- a rule scoped to the policy contract, holding the ML-DSA recovery key, that
+  can only call `policy.queue(<exact signer change>)`;
+- a rule scoped to the account, with **no signers** and only the policy, whose
+  `enforce` allows a call only if it matches a queued change older than the
+  delay and not cancelled (and passes the stage 1 allowlist);
+- the owner cancels through rule 0, with passkey and ML-DSA as usual.
+
+Moving accounts from stage 1 to stage 2 is itself a rule change signed under
+rule 0, which the case study uses as another agility example. Open for phase
+5: whether v0.8.0 accepts a rule with no signers that defers to a policy, how
+the policy's stored entries stay alive, and how the UI explains queue, wait,
+and finish.
+
 ### Kit configuration
 
 - `accountWasmHash: c514d35e…`.
@@ -402,8 +449,8 @@ The patch is kept small and commented so it can be offered upstream.
    passkey-only bypasses such as secondary-passkey rules.
 4. **Add the recovery rule** (authorized by the passkey alone, under rule 0 as it
    stands): `add_context_rule(CallContract(<account address>), "recovery",
-[External(mldsaVerifier, recovery key_data)], no policies)`. This happens
-   before step 5, while the passkey alone still controls rule 0.
+None, [External(mldsaVerifier, recovery key_data)], { recoveryScopePolicy })`.
+   This happens before step 5, while the passkey alone still controls rule 0.
 5. **Add the ML-DSA signer to rule 0, in place:**
    `add_signer(0, External(mldsaVerifier, key_data))`. From this transaction on,
    rule 0 requires both signers.
@@ -591,9 +638,13 @@ Oxford commas, underscore italics, and honest caveats in callouts.
 1. Verifier contract, tests, and its shared testnet deployment.
 2. Kit configuration and patch, key derivation, and the dual-signer signing
    path.
+   - **Phase 2.5:** the recovery scope policy contract, tests, and its shared
+     testnet deployment (stage 1 of "Recovery rule policies"). Must land
+     before phase 3.
 3. Upgrade flow (code upgrade, setup steps, and resume), and the settings page.
 4. New-user signup, and the no-PRF fallback.
-5. Recovery flow.
+5. Recovery flow, including growing the scope policy into the
+   delayed-recovery policy (stage 2).
 6. CSP, then the case study, the README, and the stellar-docs PRs.
 
 ## Open questions (answered by the spike or the phase that needs them)
