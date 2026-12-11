@@ -288,27 +288,34 @@ it. It comes from the authorization entry, the passkey signs it as its
 challenge, and the PRF output only arrives with the assertion. ML-DSA signs
 the same digest independently.
 
-There are two errors, and in both nothing is submitted:
+There are three errors, and in all of them nothing is submitted:
 
 - `PrfUnavailableError`: the account needs an ML-DSA signature but the passkey
   returned no PRF output.
 - `MlDsaKeyMismatchError`: the passkey's PRF output derives a different key
   than the one on the account, for example after a provider change.
+- `MlDsaVerifierMismatchError`: a selected rule holds an ML-DSA-shaped signer
+  (34-byte key data ending `0x01 0x41`) behind a verifier other than the
+  configured one. Skipping it would leave the passkey signing alone and fail on
+  chain, so the cosigner stops first.
 
 The kit catches signing errors and returns `{ success: false, error }`, with
 ours as the `cause`, so `describeSigningError` walks the cause chain to find
 them and show readable copy.
 
-On testnet on 2026-12-11 (see [Costs](#costs)), a dual-signed write went
+Dual signing has been verified in Node, not yet in a browser: unit tests, and
+a testnet smoke run on 2026-12-11 (see [Costs](#costs)) through the app's kit
+configuration with a software authenticator. In that run a dual-signed write went
 through with two signatures in its auth entry. The same write through a kit
 without the hook failed with `Error(Auth, InvalidAction)`, and with the
 passkey's PRF secret swapped it failed with `MlDsaKeyMismatchError` and
 nothing was submitted.
 
 > [!NOTE]
-> Dual signing has only been exercised with a software authenticator. No real
-> passkey provider will sign with both keys until phase 3 adds an ML-DSA
-> signer to real accounts.
+> Dual signing has only been exercised in Node with a software authenticator,
+> not in a browser. No real passkey provider will sign with both keys until
+> phase 3 adds an ML-DSA signer to real accounts, and browser dual signing
+> arrives with it.
 
 The patch has one known limit: `multiSigners` calls `signAuthEntry` once per
 passkey, so with two passkeys on an account the hook would run twice, and the
