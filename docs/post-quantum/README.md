@@ -85,6 +85,26 @@ Stellar's maintainers made the same call for the `ml_dsa_account` example in
 
 The contract is stateless: no storage, no admin, and no upgrade path.
 
+### One shared deployment
+
+Because it holds nothing and nobody controls it, one deployment can serve every
+copy of the guestbook, the same way the kit's WebAuthn verifier is shared. Ours
+is on testnet at `CDUXIYVWA5ZFXYEMM5Y6RKVGPN7EOWRB4NX65LRWPVR57BAWOKDLX43D`, and
+`.env.example` points there. Its instance and code were extended to the
+network's maximum lifetime, which runs out around June 2027. After that, or
+after a testnet reset, every ML-DSA signature fails until someone redeploys:
+
+```sh
+stellar contract build
+stellar contract deploy --wasm target/wasm32v1-none/release/mldsa_verifier.wasm \
+  --source <your identity> --network testnet
+```
+
+There are no constructor arguments. Put the new address in
+`PUBLIC_MLDSA_VERIFIER_ADDRESS`. Accounts with ML-DSA signers name the verifier
+by address in each signer, so a redeployed verifier also means re-adding those
+signers.
+
 ### Tests
 
 18 tests cover each error, a signature made with a non-empty context, a wrong

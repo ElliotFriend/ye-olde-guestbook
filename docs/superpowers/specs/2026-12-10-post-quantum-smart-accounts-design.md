@@ -111,8 +111,8 @@ other developers doing the same migration.
 4. **A minimal recovery path**, presented as "one strategy, not the strategy":
    an ML-DSA-65 recovery key derived from a 24-word phrase shown once. It sits
    in its own rule, which can only call the account itself (signer management).
-5. **A small ML-DSA verifier contract** lives in this repo, with tests and a
-   testnet deployment wired into `pnpm setup`.
+5. **A small ML-DSA verifier contract** lives in this repo, with tests and one
+   shared testnet deployment whose address is in `.env.example`.
 6. **Documentation:** an in-repo case study written as the work happens, then a
    distilled chapter for the guestbook tutorial in stellar-docs, plus small
    Quantum Readiness hub edits.
@@ -173,6 +173,7 @@ other developers doing the same migration.
 ## Approaches considered
 
 **Account shape**
+
 - **A. Passkey plus PRF-derived ML-DSA, both required on rule 0 (chosen by
   Elliot).** Keeps the passkey's device-bound signature and adds protection
   against quantum attackers, and either key can later be replaced. It teaches
@@ -183,6 +184,7 @@ other developers doing the same migration.
   as the primary path. A phrase-derived key is used for recovery only.
 
 **Getting this into the kit (decided by Elliot: local patch)**
+
 - Wait for the kit: blocks the client work. Not chosen.
 - **A local `pnpm patch` of smart-account-kit 0.11.1, shaped like the upstream
   proposal, deleted once the kit ships the feature (chosen).**
@@ -190,6 +192,7 @@ other developers doing the same migration.
   export. Not chosen.
 
 **Upgrading existing accounts**
+
 - **Add the ML-DSA signer to rule 0 in place (chosen, Claude's call).** One
   transaction, never a window where the passkey alone can act, and the kit's
   rule-0 login check keeps working.
@@ -198,6 +201,7 @@ other developers doing the same migration.
   Rejected, and the case study explains why.
 
 **Account code**
+
 - **Move to `c514d35e…` (v0.8.0) (chosen by Elliot).** It has the advisory fix,
   and its `preimage-v1` digest binds the account address. It's what the kit
   recommends for new wallets.
@@ -222,6 +226,7 @@ and has no admin and no upgrade path.
     or the 9-byte X.509 OID.
 
   `canonicalize_key` returns the first 32 bytes.
+
 - **`sig_data`:** `public_key || signature`. For ML-DSA-65 that is
   1952 + 3309 = 5261 bytes, and any other length is rejected.
 - **Checks, in order:**
@@ -253,10 +258,13 @@ and has no admin and no upgrade path.
   - a wrong key, a signature made with a non-empty context, truncated
     `sig_data`, a hash mismatch, and a bad layout or param;
   - at least one NIST ACVP sigVer vector.
-- **Deployment:** `initialize.js` deploys it, and its address goes into `.env`
-  as `PUBLIC_MLDSA_VERIFIER_ADDRESS`. It needs reworking, because the script
-  currently deploys every wasm with the guestbook's constructor arguments. The
-  details are left to the builder.
+- **Deployment (revised 2026-12-11):** deployed once on testnet and shared, like
+  the kit's WebAuthn verifier, since it has no storage, no admin, and no upgrade
+  path. Its address goes in `.env.example` and `.env` as
+  `PUBLIC_MLDSA_VERIFIER_ADDRESS`. `pnpm setup` keeps deploying only the
+  guestbook (it used to deploy every wasm in the workspace with the guestbook's
+  constructor arguments). A testnet reset or archival means redeploying and
+  updating the address.
 
 ### Kit configuration
 
@@ -326,6 +334,7 @@ The patch is kept small and commented so it can be offered upstream.
   the account address at all, so this binding is what prevents reuse across
   accounts. `preimage-v1` binds the address, but key separation is still good
   practice.
+
 - **Recovery seed:**
 
   ```
@@ -334,6 +343,7 @@ The patch is kept small and commented so it can be offered upstream.
                         info = "ye-olde-guestbook/recovery/ml-dsa-65/v1"
                                || contract_id)
   ```
+
 - **Library:** `ml_dsa65.keygen(seed)` from `@noble/post-quantum` 0.8.x (not
   independently audited; the docs say so).
 - **Signing is hedged.** Call `ml_dsa65.sign` without `extraEntropy`, so each
@@ -384,7 +394,7 @@ The patch is kept small and commented so it can be offered upstream.
    passkey-only bypasses such as secondary-passkey rules.
 4. **Add the recovery rule** (authorized by the passkey alone, under rule 0 as it
    stands): `add_context_rule(CallContract(<account address>), "recovery",
-   [External(mldsaVerifier, recovery key_data)], no policies)`. This happens
+[External(mldsaVerifier, recovery key_data)], no policies)`. This happens
    before step 5, while the passkey alone still controls rule 0.
 5. **Add the ML-DSA signer to rule 0, in place:**
    `add_signer(0, External(mldsaVerifier, key_data))`. From this transaction on,
@@ -395,6 +405,7 @@ Order matters. The recovery rule exists before rule 0 starts requiring ML-DSA,
 so a user is never upgraded without a recovery path.
 
 **To verify in the spike:**
+
 - a `CallContract(<account>)` rule actually matches the account's
   self-administration contexts (`add_signer`, `remove_signer`, `upgrade`) on
   `c514d35e…`;
@@ -497,6 +508,7 @@ larger transactions (_unverified_: about 7 to 8 KB with both signatures).
 If Channels rejects them (Claude's call): `/api/send` builds and submits the
 transaction itself, with a server-held testnet fee payer funded by Friendbot
 (`PRIVATE_FEE_PAYER_SECRET`). The fee payer must not become a signing oracle:
+
 - reject any auth entry with source-account credentials (the kit has
   `hasSourceAccountAuth`);
 - allowlist the contracts it will call (the guestbook, the native SAC, and smart
@@ -564,7 +576,7 @@ Oxford commas, underscore italics, and honest caveats in callouts.
    - Exercise the recovery rule on `add_signer`.
    - Measure costs, and check that Channels accepts the transactions.
    - Test PRF stability on Elliot's own devices and providers.
-1. Verifier contract, tests, and `initialize.js` wiring.
+1. Verifier contract, tests, and its shared testnet deployment.
 2. Kit configuration and patch, key derivation, and the dual-signer signing
    path.
 3. Upgrade flow (code upgrade, setup steps, and resume), and the settings page.
