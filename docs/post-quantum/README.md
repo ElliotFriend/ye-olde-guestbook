@@ -230,6 +230,14 @@ to allow signer management only. On testnet, signed by the recovery key alone:
 > two. Any recovery key is as powerful as the whole account, and the docs will
 > say so.
 
+**For now, we document it.** The guestbook treats the recovery phrase as full
+control of the account, and says so wherever the phrase is shown. A tighter
+design is possible later: OpenZeppelin's `social_recovery` policy (new in
+stellar-contracts v0.9.0-rc.1) only lets a recovery rule add one new rule,
+after a delay the owner can cancel. A 1-of-1 "guardian" holding the ML-DSA
+recovery key could use it. That's a candidate for the recovery phase, not a
+decision yet.
+
 ### Recovery signing goes around the kit
 
 The kit's two signing routes both refuse this case: `signAuthEntryWithSigners`
@@ -246,10 +254,35 @@ wallet unless the browser that created it still has its credential stored.
 Logging in from a new device fails until that's fixed. It isn't caused by this
 work.
 
+### PRF on real providers
+
+A small probe page created passkeys and derived an ML-DSA public key from their
+PRF output, printing only a fingerprint of that key. Tested 2026-12-11:
+
+| Provider                                 | Where                                                                        | PRF at signup                        | Same key twice                                 | Same key on another device                           | PRF from a passkey made _without_ PRF |
+| ---------------------------------------- | ---------------------------------------------------------------------------- | ------------------------------------ | ---------------------------------------------- | ---------------------------------------------------- | ------------------------------------- |
+| 1Password                                | Chrome 160 and Safari 27.2 on macOS 27.2, synced to Chrome on a Pixel 11 Pro | yes, at `create()`                   | yes                                            | yes (Mac to Pixel)                                   | **no**                                |
+| Google Password Manager                  | Chrome on a Pixel 11 Pro (Android)                                           | yes, at `create()`                   | yes                                            | yes, over the QR-code flow from Firefox 162 on macOS | yes                                   |
+| Hardware security key (likely a YubiKey) | Firefox 162 on macOS 27.2                                                    | enabled, but no output at `create()` | inconclusive (the browser refused the request) | not tested                                           | yes                                   |
+
+iCloud Keychain wasn't available to test.
+
+What this means for the guestbook:
+
+- **New users** on 1Password or Google Password Manager get PRF output at
+  `create()`, so signup can count that as the first of its two derivations.
+- **Existing users can't all upgrade.** Whether a passkey made without PRF can
+  produce it later depends on the provider: Google's and the security key's
+  could, 1Password's couldn't. A 1Password user with an existing guestbook
+  passkey would need a new passkey to get post-quantum protection.
+- **Security keys** report PRF as enabled but return nothing at `create()`,
+  which matches the newer CTAP extension that signup output depends on. The
+  failed "same key twice" run was likely the probe's discoverable-credential
+  request, not PRF, and needs a retry before drawing conclusions.
+
 ### Still open
 
-- **Can existing users' passkeys produce PRF output?** The PRF probe page is
-  built, and results from real devices and providers come next.
+- **iCloud Keychain** and a retry with the security key.
 - **Logging back in with a replacement passkey** after recovery is left to the
   recovery phase.
 

@@ -113,7 +113,10 @@ other developers doing the same migration.
    in its own rule, which can only call the account itself (signer management).
    _(Spike, 2026-12-11: false as stated. `CallContract(<account>)` also
    matches `execute`, and any rule that can add signers can take over the
-   account. See "Open questions".)_
+   account. See "Open questions". Decision (Elliot, 2026-12-11): for now,
+   document the recovery phrase as full control of the account. OZ's
+   `social_recovery` policy (v0.9.0-rc.1), with a delay the owner can cancel,
+   is a candidate for the recovery phase.)_
 5. **A small ML-DSA verifier contract** lives in this repo, with tests and one
    shared testnet deployment whose address is in `.env.example`.
 6. **Documentation:** an in-repo case study written as the work happens, then a
@@ -597,8 +600,10 @@ Oxford commas, underscore italics, and honest caveats in callouts.
 
 - Do passkeys created _without_ the PRF extension return PRF output on `get()`?
   This decides how many existing users can upgrade.
-  - _Pending (2026-12-11):_ the PRF probe page is built; Elliot runs it on his
-    devices.
+  - **Answered (spike, 2026-12-11): it depends on the provider.** Google
+    Password Manager and a hardware security key did; 1Password did not, so
+    1Password users need a new passkey to upgrade. iCloud Keychain is untested.
+    See [the case study](../../post-quantum/README.md#prf-on-real-providers).
 - Does a `CallContract(<account>)` rule match the account's self-administration
   calls on `c514d35e…`?
   - **Answered (spike, 2026-12-11): yes, and too much.** It matches
