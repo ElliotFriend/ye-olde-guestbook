@@ -83,8 +83,15 @@ function deploy(wasm) {
     return { alias, id };
 }
 
+// Only the guestbook is deployed per setup. Other contracts in the workspace
+// (the ML-DSA verifier) are deployed once and shared, and `deploy()` passes the
+// guestbook's constructor arguments anyway.
+const DEPLOYED_CONTRACTS = ['ye_olde_guestbook'];
+
 function deployAll() {
-    return wasmFiles().map(deploy);
+    return wasmFiles()
+        .filter((wasm) => DEPLOYED_CONTRACTS.includes(filenameNoExtension(wasm)))
+        .map(deploy);
 }
 
 function bind(contract) {

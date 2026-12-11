@@ -45,7 +45,8 @@ other developers doing the same migration.
   Delegated signers authorize without keys. The README documents upgrading
   existing wallets in place to `203e2970…` or `c514d35e…`.
 - **Cost.** ML-DSA-65 `__check_auth` takes about 2.7M CPU instructions
-  (Crossmint, via the Quantum Readiness docs; _unverified_ by us). The limit is
+  (Crossmint, via the Quantum Readiness docs). We measured 3.32M for our
+  verifier's `verify` alone; see "Costs" in the case study. The limit is
   400M per transaction (checked). An ML-DSA-65 auth entry is about 5.3 KB.
 - **WebAuthn PRF.**
   - **Standards status (checked 2026-12-11):** final, not a draft.
@@ -111,8 +112,15 @@ other developers doing the same migration.
 4. **A minimal recovery path**, presented as "one strategy, not the strategy":
    an ML-DSA-65 recovery key derived from a 24-word phrase shown once. It sits
    in its own rule, which can only call the account itself (signer management).
-5. **A small ML-DSA verifier contract** lives in this repo, with tests and a
-   testnet deployment wired into `pnpm setup`.
+   _(Spike, 2026-12-11: false as stated. `CallContract(<account>)` also
+   matches `execute`, and any rule that can add signers can take over the
+   account. See "Open questions". Decision (Elliot, 2026-12-11): document the
+   recovery phrase as full control of the account, add a small scope policy
+   (phase 2.5) that blocks `execute` and other non-signer calls, and grow it
+   into a delayed-recovery policy in phase 5. See "Recovery rule policies".)_
+5. **A small ML-DSA verifier contract** lives in this repo, with tests and one
+   shared testnet deployment whose address is in `.env.example`. A recovery
+   scope policy contract follows the same pattern (phase 2.5).
 6. **Documentation:** an in-repo case study written as the work happens, then a
    distilled chapter for the guestbook tutorial in stellar-docs, plus small
    Quantum Readiness hub edits.
@@ -173,6 +181,7 @@ other developers doing the same migration.
 ## Approaches considered
 
 **Account shape**
+
 - **A. Passkey plus PRF-derived ML-DSA, both required on rule 0 (chosen by
   Elliot).** Keeps the passkey's device-bound signature and adds protection
   against quantum attackers, and either key can later be replaced. It teaches
@@ -183,6 +192,7 @@ other developers doing the same migration.
   as the primary path. A phrase-derived key is used for recovery only.
 
 **Getting this into the kit (decided by Elliot: local patch)**
+
 - Wait for the kit: blocks the client work. Not chosen.
 - **A local `pnpm patch` of smart-account-kit 0.11.1, shaped like the upstream
   proposal, deleted once the kit ships the feature (chosen).**
@@ -190,6 +200,7 @@ other developers doing the same migration.
   export. Not chosen.
 
 **Upgrading existing accounts**
+
 - **Add the ML-DSA signer to rule 0 in place (chosen, Claude's call).** One
   transaction, never a window where the passkey alone can act, and the kit's
   rule-0 login check keeps working.
@@ -198,6 +209,7 @@ other developers doing the same migration.
   Rejected, and the case study explains why.
 
 **Account code**
+
 - **Move to `c514d35e…` (v0.8.0) (chosen by Elliot).** It has the advisory fix,
   and its `preimage-v1` digest binds the account address. It's what the kit
   recommends for new wallets.
@@ -209,8 +221,15 @@ other developers doing the same migration.
 
 A new workspace member, built with soroban-sdk 30. It implements the OZ verifier
 interface (`verify`, `canonicalize_key`, and `batch_canonicalize_key`) as an
-independent contract, without depending on `stellar-accounts`. It is stateless
-and has no admin and no upgrade path.
+independent contract, without depending on `stellar-accounts`. It stores
+nothing and has no admin and no upgrade path.
+
+- **TTL (added 2026-12-11):** a no-argument `__constructor` extends the
+  instance and code to the network's maximum TTL, and every function extends
+  them back to the maximum once they've dropped more than a day below it.
+  OpenZeppelin's own verifiers manage no TTL; the threshold-and-extend shape
+  follows the rest of their library, with the maximum as the target because an
+  archived verifier stops every account that names it.
 
 - **`key_data`:** 34 bytes.
   - `sha256(public_key)` (32 bytes),
@@ -222,6 +241,7 @@ and has no admin and no upgrade path.
     or the 9-byte X.509 OID.
 
   `canonicalize_key` returns the first 32 bytes.
+
 - **`sig_data`:** `public_key || signature`. For ML-DSA-65 that is
   1952 + 3309 = 5261 bytes, and any other length is rejected.
 - **Checks, in order:**
@@ -253,10 +273,63 @@ and has no admin and no upgrade path.
   - a wrong key, a signature made with a non-empty context, truncated
     `sig_data`, a hash mismatch, and a bad layout or param;
   - at least one NIST ACVP sigVer vector.
-- **Deployment:** `initialize.js` deploys it, and its address goes into `.env`
-  as `PUBLIC_MLDSA_VERIFIER_ADDRESS`. It needs reworking, because the script
-  currently deploys every wasm with the guestbook's constructor arguments. The
-  details are left to the builder.
+- **Deployment (revised 2026-12-11):** deployed once on testnet and shared, like
+  the kit's WebAuthn verifier, since it has no storage, no admin, and no upgrade
+  path. Its address goes in `.env.example` and `.env` as
+  `PUBLIC_MLDSA_VERIFIER_ADDRESS`. `pnpm setup` keeps deploying only the
+  guestbook (it used to deploy every wasm in the workspace with the guestbook's
+  constructor arguments). If its TTL runs out, restore it at the same address
+  (redeploying would lock every account whose signers name the old one),
+  restoring the code by its published wasm hash rather than a fresh build. Only
+  a testnet reset, which wipes the accounts too, means redeploying and updating
+  the address. The TTL change above meant one deliberate redeploy, before any
+  real account named the first address.
+
+### On-chain: recovery rule policies (added 2026-12-11)
+
+The spike showed a `CallContract(<account>)` rule also matches `execute`, so a
+recovery key alone could act as the account anywhere. A rule that can add
+signers can always take over the account in two steps anyway, so the docs
+treat the recovery phrase as full control. Policies (OZ's `Policy` trait:
+`install`, `enforce`, and `uninstall`) narrow it in two stages, using OZ's
+v0.8.0 policies (`spending_limit`, `simple_threshold`, and
+`weighted_threshold`) as prior art.
+
+**Stage 1, `contracts/recovery_scope_policy` (phase 2.5).**
+
+- **What it allows:** `enforce` accepts only a `Context::Contract` whose
+  `contract` is the smart account itself and whose `fn_name` is `add_signer`,
+  `remove_signer`, or `batch_add_signer`. Anything else (`execute`, `upgrade`,
+  and the context-rule and policy functions) panics with a contract error.
+- **Shape:** stateless, like the verifier. `install` and `uninstall` store
+  nothing, there's no admin or upgrade path, and one shared testnet deployment
+  serves every account. `enforce` calls `smart_account.require_auth()`, as
+  OZ's policies do.
+- **Honest about its gap:** it blocks the one-step drain through `execute`,
+  but not the two-step takeover (add your own key to rule 0, then act). Its
+  doc comment, the case study, and the settings page copy say so.
+- **Timing:** it must be ready before phase 3, because the upgrade flow is
+  where recovery rules first reach real accounts. No account ever gets an
+  unrestricted recovery rule.
+
+**Stage 2, a delayed-recovery policy (phase 5).** The recovery key can only
+_queue_ a signer change, and it takes effect after a delay the owner can
+cancel. A rejected `enforce` discards its own state changes, so queueing has to
+be its own successful transaction. The likely shape, modeled on OZ's
+`social_recovery` (stellar-contracts v0.9.0-rc.1):
+
+- a rule scoped to the policy contract, holding the ML-DSA recovery key, that
+  can only call `policy.queue(<exact signer change>)`;
+- a rule scoped to the account, with **no signers** and only the policy, whose
+  `enforce` allows a call only if it matches a queued change older than the
+  delay and not cancelled (and passes the stage 1 allowlist);
+- the owner cancels through rule 0, with passkey and ML-DSA as usual.
+
+Moving accounts from stage 1 to stage 2 is itself a rule change signed under
+rule 0, which the case study uses as another agility example. Open for phase
+5: whether v0.8.0 accepts a rule with no signers that defers to a policy, how
+the policy's stored entries stay alive, and how the UI explains queue, wait,
+and finish.
 
 ### Kit configuration
 
@@ -326,6 +399,7 @@ The patch is kept small and commented so it can be offered upstream.
   the account address at all, so this binding is what prevents reuse across
   accounts. `preimage-v1` binds the address, but key separation is still good
   practice.
+
 - **Recovery seed:**
 
   ```
@@ -334,6 +408,7 @@ The patch is kept small and commented so it can be offered upstream.
                         info = "ye-olde-guestbook/recovery/ml-dsa-65/v1"
                                || contract_id)
   ```
+
 - **Library:** `ml_dsa65.keygen(seed)` from `@noble/post-quantum` 0.8.x (not
   independently audited; the docs say so).
 - **Signing is hedged.** Call `ml_dsa65.sign` without `extraEntropy`, so each
@@ -384,8 +459,8 @@ The patch is kept small and commented so it can be offered upstream.
    passkey-only bypasses such as secondary-passkey rules.
 4. **Add the recovery rule** (authorized by the passkey alone, under rule 0 as it
    stands): `add_context_rule(CallContract(<account address>), "recovery",
-   [External(mldsaVerifier, recovery key_data)], no policies)`. This happens
-   before step 5, while the passkey alone still controls rule 0.
+None, [External(mldsaVerifier, recovery key_data)], { recoveryScopePolicy })`.
+   This happens before step 5, while the passkey alone still controls rule 0.
 5. **Add the ML-DSA signer to rule 0, in place:**
    `add_signer(0, External(mldsaVerifier, key_data))`. From this transaction on,
    rule 0 requires both signers.
@@ -395,10 +470,15 @@ Order matters. The recovery rule exists before rule 0 starts requiring ML-DSA,
 so a user is never upgraded without a recovery path.
 
 **To verify in the spike:**
+
 - a `CallContract(<account>)` rule actually matches the account's
   self-administration contexts (`add_signer`, `remove_signer`, `upgrade`) on
   `c514d35e…`;
 - `add_signer` still validates `key_data` through `batch_canonicalize_key`.
+
+_Answered (spike, 2026-12-11): yes to both. The rule also matches `execute`,
+though; see "Open questions". Malformed keys fail in our verifier through both
+`add_signer` and `batch_add_signer`._
 
 ### New user signup
 
@@ -497,6 +577,7 @@ larger transactions (_unverified_: about 7 to 8 KB with both signatures).
 If Channels rejects them (Claude's call): `/api/send` builds and submits the
 transaction itself, with a server-held testnet fee payer funded by Friendbot
 (`PRIVATE_FEE_PAYER_SECRET`). The fee payer must not become a signing oracle:
+
 - reject any auth entry with source-account credentials (the kit has
   `hasSourceAccountAuth`);
 - allowlist the contracts it will call (the guestbook, the native SAC, and smart
@@ -564,26 +645,48 @@ Oxford commas, underscore italics, and honest caveats in callouts.
    - Exercise the recovery rule on `add_signer`.
    - Measure costs, and check that Channels accepts the transactions.
    - Test PRF stability on Elliot's own devices and providers.
-1. Verifier contract, tests, and `initialize.js` wiring.
+1. Verifier contract, tests, and its shared testnet deployment.
 2. Kit configuration and patch, key derivation, and the dual-signer signing
    path.
+   - **Phase 2.5:** the recovery scope policy contract, tests, and its shared
+     testnet deployment (stage 1 of "Recovery rule policies"). Must land
+     before phase 3.
 3. Upgrade flow (code upgrade, setup steps, and resume), and the settings page.
 4. New-user signup, and the no-PRF fallback.
-5. Recovery flow.
+5. Recovery flow, including growing the scope policy into the
+   delayed-recovery policy (stage 2).
 6. CSP, then the case study, the README, and the stellar-docs PRs.
 
 ## Open questions (answered by the spike or the phase that needs them)
 
 - Do passkeys created _without_ the PRF extension return PRF output on `get()`?
   This decides how many existing users can upgrade.
+  - **Answered (spike, 2026-12-11): it depends on the provider.** Google
+    Password Manager and a hardware security key did; 1Password did not, so
+    1Password users need a new passkey to upgrade. iCloud Keychain is untested.
+    See [the case study](../../post-quantum/README.md#prf-on-real-providers).
 - Does a `CallContract(<account>)` rule match the account's self-administration
   calls on `c514d35e…`?
+  - **Answered (spike, 2026-12-11): yes, and too much.** It matches
+    `add_signer`, `remove_signer`, and `upgrade`, but it also matches `execute`,
+    so the recovery key alone could write to another contract and move XLM out
+    of the account. That contradicts goal 4's "can only call the account itself
+    (signer management)". Needs Elliot's decision before the recovery phase.
+    See [case study, Spike findings](../../post-quantum/README.md#spike-findings).
 - Does `1b5f4534…` upgrade cleanly to `c514d35e…` and keep working with kit
   login?
+  - **Answered (spike, 2026-12-11): yes.** Rules unchanged, kit login works,
+    and the kit signs with the new digest afterward. See [case study, Spike findings](../../post-quantum/README.md#spike-findings).
 - Does Channels accept the larger transactions?
+  - **Answered (spike, 2026-12-11): yes.** An 8.6 KB request with a 6.2 KB auth
+    entry was confirmed, so `/api/send` needs no fee-payer fallback. See [case study, Spike findings](../../post-quantum/README.md#spike-findings).
 - After recovery, can the kit connect with a replacement passkey (through the
   secondary-credential path, or the patch)?
+  - _Deferred to the recovery phase (5), as planned._
 - Which route does recovery signing take (headless, or `adminOperation`)?
+  - **Answered (spike, 2026-12-11): neither.** A hand-built `AuthPayload`, using
+    the kit's public `computeEntryAuthDigest` and its unexported payload helpers.
+    See [case study, Spike findings](../../post-quantum/README.md#spike-findings).
 
 ## Left to the builder
 
