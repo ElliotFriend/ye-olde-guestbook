@@ -305,6 +305,15 @@ v0.8.0 policies (`spending_limit`, `simple_threshold`, and
   nothing, there's no admin or upgrade path, and one shared testnet deployment
   serves every account. `enforce` calls `smart_account.require_auth()`, as
   OZ's policies do.
+- **Signer-count check (added 2026-12-11):** OZ v0.8.0 skips its "every rule
+  signer must sign" check on a rule that has policies and leaves it to the
+  policy, which gets only the signers that authenticated. So `enforce` also
+  requires that count to equal the rule's signer count, and refuses a rule with
+  no signers. Without it, anyone could call `add_signer` with an empty
+  signature map.
+- **Install checks (added 2026-12-11):** `install` requires a `CallContract`
+  rule for the installing account and at least one signer, and ignores its
+  install parameter (clients pass `()`). Error codes are 4001 through 4005.
 - **Honest about its gap:** it blocks the one-step drain through `execute`,
   but not the two-step takeover (add your own key to rule 0, then act). Its
   doc comment, the case study, and the settings page copy say so.

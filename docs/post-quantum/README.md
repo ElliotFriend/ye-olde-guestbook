@@ -329,6 +329,46 @@ _Filled in with the upgrade flow (phase 3)._
 
 _Filled in with recovery (phase 5)._
 
+### The scope policy
+
+The recovery rule is a `CallContract(<account>)` rule, and as the spike found,
+that also matches `execute`. `contracts/recovery_scope_policy` narrows it. Once
+the rule has this policy, the account asks the policy about every call under
+the rule, and the policy accepts only a call to the account itself that is
+`add_signer`, `remove_signer`, or `batch_add_signer`. `execute`, `upgrade`, and
+the context-rule and policy functions are rejected with a contract error
+(`#4002` for a disallowed function, `#4001` for a call to anything but the
+account).
+
+It also checks that every signer of the rule signed. OpenZeppelin's smart
+account (stellar-accounts v0.8.0) normally requires that itself, but skips the
+check on any rule that has policies and leaves it to the policy. A policy that
+looked only at the function name would let anyone call `add_signer` with an
+empty signature map. So `enforce` compares the number of signers that
+authenticated with the number the rule holds, and fails with `#4003` if any
+are missing. A rule with no signers is refused outright (`#4004`).
+
+`install` has checks too: the rule must be a `CallContract` rule for the
+installing account (`#4005` otherwise) and must have at least one signer
+(`#4004`). It ignores its install parameter, so clients pass `()`. Like the
+verifier it stores nothing and has no admin, and its constructor and every
+call keep its lifetime topped up.
+
+**What it doesn't stop.** It blocks the one-step drain through `execute`. It
+does not block the two-step takeover: the recovery key can still add its own
+signer to rule 0 and then act as that signer. The recovery phrase is still full
+control of the account, and the guestbook says so wherever it shows the phrase.
+Narrowing that further is the job of the delayed-recovery policy in a later
+phase.
+
+**Its deployment.** One shared testnet deployment, like the verifier, at
+`CAN35BRPYAVRX4CYLJPKE2IILJEBJUANBBSZLLLMFGI5YDQDOLAY3X3B`. Its wasm hash is
+`9c3b5c3b50f418c412b570d517de2989e3c0f25edb1aee1d038ae86a5034fc17`, and
+`.env.example` has the address. Accounts name the policy by address, so
+**don't redeploy to fix an expired one**: a rule pointing at a dead policy
+can't authorize anything. Restore the code by this published hash, as in "One
+shared deployment" above, and extend it again.
+
 ## Fallback without PRF
 
 _Filled in with signup (phase 4)._
