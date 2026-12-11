@@ -41,6 +41,6 @@ export default defineConfig(
         },
     },
     {
-        ignores: ['packages/*'],
+        ignores: ['packages/*', 'scratchpad/', '.superpowers/'],
     },
 );

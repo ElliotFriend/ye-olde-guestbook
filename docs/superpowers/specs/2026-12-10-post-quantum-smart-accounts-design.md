@@ -458,8 +458,8 @@ The patch is kept small and commented so it can be offered upstream.
    already upgraded). Otherwise refuse with an explanation. This blocks
    passkey-only bypasses such as secondary-passkey rules.
 4. **Add the recovery rule** (authorized by the passkey alone, under rule 0 as it
-   stands): `add_context_rule(CallContract(<account address>), "recovery",
-None, [External(mldsaVerifier, recovery key_data)], { recoveryScopePolicy })`.
+   stands):
+   `add_context_rule(CallContract(<account address>), "recovery", None, [External(mldsaVerifier, recovery key_data)], { recoveryScopePolicy })`.
    This happens before step 5, while the passkey alone still controls rule 0.
 5. **Add the ML-DSA signer to rule 0, in place:**
    `add_signer(0, External(mldsaVerifier, key_data))`. From this transaction on,

@@ -7,3 +7,7 @@ contracts/**/test_snapshots
 
 # Build output from the generated contract bindings package
 packages/*/dist
+
+# Local scratch and planning files
+scratchpad
+.superpowers
