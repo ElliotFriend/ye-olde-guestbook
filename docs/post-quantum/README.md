@@ -361,6 +361,15 @@ control of the account, and the guestbook says so wherever it shows the phrase.
 Narrowing that further is the job of the delayed-recovery policy in a later
 phase.
 
+**Live check.** On testnet, with the spike wallet's recovery key alone, adding
+the policy to the recovery rule worked ([`1adea851…`](https://stellar.expert/explorer/testnet/tx/1adea85191e27ec17bbcb479daa4bbaaa5885e588b17a7d8a83ef5e145049a35)),
+and so did `add_signer` ([`dc78e536…`](https://stellar.expert/explorer/testnet/tx/dc78e5367ccb1331892cbc0760a131ef4d2e553a40cbfba8033ad03b8a4e4743))
+and `remove_signer` ([`21f3fcdf…`](https://stellar.expert/explorer/testnet/tx/21f3fcdfa25c1ef9384b9096e5a776fedf9998ab725e73b3ddeb3282a2931588)).
+Simulation then rejected a guestbook `execute` (`#4002`), a context-rule rename
+(`#4002`), and an `add_signer` with no signatures (`#4003`). The RPC reports all
+three only as `Error(Auth, InvalidAction)`; the policy's code is in the
+diagnostic events, so a client that wants to show it has to read them.
+
 **Its deployment.** One shared testnet deployment, like the verifier, at
 `CAN35BRPYAVRX4CYLJPKE2IILJEBJUANBBSZLLLMFGI5YDQDOLAY3X3B`. Its wasm hash is
 `9c3b5c3b50f418c412b570d517de2989e3c0f25edb1aee1d038ae86a5034fc17`, and
