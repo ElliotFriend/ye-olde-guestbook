@@ -390,9 +390,10 @@ with an explanation instead of guessing.
 
 Two `needs-repair` states exist because a second device acting at the same
 time, or tools outside the app, can leave them behind: an ML-DSA signer on
-rule 0 with no recovery rule, and more than one recovery rule. The wizard offers a repair for each.
-It either adds a recovery rule (after the phrase is shown and confirmed) or
-keeps the one whose key matches the phrase and removes the rest.
+rule 0 with no recovery rule, and more than one recovery rule. The wizard
+offers a repair for each. It either adds a recovery rule (after the phrase is
+shown and confirmed) or keeps the one whose key matches the phrase and removes
+the rest.
 
 ### Resume, and the phrase check
 
@@ -400,7 +401,8 @@ If the tab closes after the recovery rule lands, the state reads as
 `recovery-added` and the settings page shows "Setup unfinished". The phrase was
 never stored (secrets stay in component state, on screen, and nowhere else), so
 resuming asks for it again. The wizard derives its key and compares the
-phrase's `key_data` with the rule's before it adds the ML-DSA signer. A typo is caught before any transaction.
+phrase's `key_data` with the rule's before it adds the ML-DSA signer. A typo
+is caught before any transaction.
 
 "I don't have my phrase" removes that recovery rule and starts the phrase step
 over with a new one. Removing it is safe because rule 0 doesn't need ML-DSA yet.
