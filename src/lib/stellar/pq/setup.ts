@@ -106,7 +106,11 @@ export interface SetupDeps {
     /** Runs `fn` holding the account's setup lock; throws `SetupBusyError` if it is held. */
     withLock<T>(fn: () => Promise<T>): Promise<T>;
     sleep(ms: number): Promise<void>;
-    /** The in-flight marker; survives a reload in a browser. */
+    /**
+     * The in-flight marker. In a browser it lives in localStorage, so it
+     * survives a reload and a tab closed mid-submit. Not secret; cleared on a
+     * move or on expiry, so a stale one costs at most one expiry window of waiting.
+     */
     pending: {
         get(): PendingSubmit | null;
         set(p: PendingSubmit): void;
@@ -186,7 +190,7 @@ function memoryPendingStore(): SetupDeps['pending'] {
     };
 }
 
-function sessionPendingStore(storage: Storage, key: string): SetupDeps['pending'] {
+function storagePendingStore(storage: Storage, key: string): SetupDeps['pending'] {
     return {
         get() {
             try {
@@ -214,7 +218,10 @@ export function createSetupDeps(
 ): SetupDeps {
     const lockName = `pq-setup:${ctx.contractId}`;
     const locks = globalThis.navigator?.locks;
-    const storage = globalThis.sessionStorage as Storage | undefined;
+    // Only in a browser: Node 25+ warns on reading globalThis.localStorage
+    // without --localstorage-file.
+    const storage: Storage | undefined =
+        typeof window === 'undefined' ? undefined : window.localStorage;
     return {
         ctx,
         signatureExpirationLedgers: options.signatureExpirationLedgers,
@@ -233,7 +240,7 @@ export function createSetupDeps(
             : (fn) => withInProcessLock(lockName, fn),
         sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
         pending: storage
-            ? sessionPendingStore(storage, `pq-setup-pending:${ctx.contractId}`)
+            ? storagePendingStore(storage, `pq-setup-pending:${ctx.contractId}`)
             : memoryPendingStore(),
         async ceremony() {
             const credentialId = kit.credentialId;
