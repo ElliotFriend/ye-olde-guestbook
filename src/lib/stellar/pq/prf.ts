@@ -66,8 +66,10 @@ export function registrationPrfFrom(response: { clientExtensionResults?: unknown
     enabled: boolean;
     output: Uint8Array | null;
 } {
-    const prf = (response.clientExtensionResults as
-        { prf?: { enabled?: unknown; results?: { first?: unknown } } } | undefined)?.prf;
+    const prf = (
+        response.clientExtensionResults as
+            { prf?: { enabled?: unknown; results?: { first?: unknown } } } | undefined
+    )?.prf;
     const enabled = prf?.enabled === true || prf?.results?.first != null;
     return { enabled, output: prfOutputFrom(response) };
 }

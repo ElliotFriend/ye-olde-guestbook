@@ -125,10 +125,12 @@ describe('registrationPrfFrom', () => {
     });
 
     it('returns enabled with null output when only prf.enabled is set', () => {
-        expect(registrationPrfFrom({ clientExtensionResults: { prf: { enabled: true } } })).toEqual({
-            enabled: true,
-            output: null,
-        });
+        expect(registrationPrfFrom({ clientExtensionResults: { prf: { enabled: true } } })).toEqual(
+            {
+                enabled: true,
+                output: null,
+            },
+        );
     });
 
     it('returns not enabled when prf is absent', () => {
