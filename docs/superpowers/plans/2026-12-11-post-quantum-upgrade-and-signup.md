@@ -586,8 +586,8 @@ batch 1 PRF soft authenticator.
 - The flow, from the current `accountStatus.state`:
   1. **Intro** (passkey-only): what will happen, roughly five passkey prompts
      (four if the code is already current), and that the account address
-     doesn't change. Then, verbatim: "After this, every action needs both your
-     passkey and a post-quantum key derived from it. If your passkey ever
+     doesn't change. Then, verbatim: "After this, signing with your passkey also
+     needs a post-quantum key derived from it. If your passkey ever
      stops producing that key, your recovery phrase is the way back in. This
      app can't use the phrase yet; account recovery comes in a later update,
      and until then a lost or changed passkey can leave the account stuck."

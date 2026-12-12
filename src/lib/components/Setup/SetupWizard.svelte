@@ -448,11 +448,11 @@
                 <p>{intro.body}</p>
                 {#if intro.warn}
                     <p class="card preset-tonal-warning p-3">
-                        After this, every action needs both your passkey and a post-quantum key
-                        derived from it. If your passkey ever stops producing that key, your
-                        recovery phrase is the way back in. This app can't use the phrase yet;
-                        account recovery comes in a later update, and until then a lost or changed
-                        passkey can leave the account stuck.
+                        After this, signing with your passkey also needs a post-quantum key derived
+                        from it. If your passkey ever stops producing that key, your recovery phrase
+                        is the way back in. This app can't use the phrase yet; account recovery
+                        comes in a later update, and until then a lost or changed passkey can leave
+                        the account stuck.
                     </p>
                 {/if}
                 {#if !busy}
