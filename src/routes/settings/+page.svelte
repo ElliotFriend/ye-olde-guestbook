@@ -32,6 +32,9 @@
     {:else if accountStatus.error}
         <div class="space-y-2">
             <p>Couldn't read your account's security settings.</p>
+            {#if isSetupStarted(contractId)}
+                <p>Nothing you finished is lost. Reload to continue setup.</p>
+            {/if}
             <button class="btn preset-tonal-primary" onclick={() => accountStatus.refresh()}>
                 Try again
             </button>

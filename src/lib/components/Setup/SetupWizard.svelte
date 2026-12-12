@@ -27,6 +27,7 @@
     import {
         RecoveryRuleMismatchError,
         SetupBusyError,
+        UnexpectedAccountStateError,
         addRecoveryRule,
         addSigningKey,
         createSetupDeps,
@@ -61,6 +62,7 @@
     };
     const MOVED =
         'Your account changed while that step ran, so setup starts again from where the account now stands.';
+    const SWITCHED = 'You switched accounts, so setup stopped. Start again to set up this account.';
 
     const STEPS: Record<StepId, { title: string; body: string; button?: string }> = {
         derive: {
@@ -84,7 +86,7 @@
         },
         signer: {
             title: 'Add your post-quantum key',
-            body: 'This adds your post-quantum key next to your passkey. From then on every action needs both. One passkey prompt.',
+            body: 'This adds your post-quantum key next to your passkey. From then on, signing with your passkey also needs a post-quantum key derived from it. One passkey prompt.',
             button: 'Add post-quantum key',
         },
         'enter-phrase': {
@@ -109,11 +111,12 @@
     };
 
     let contractId = $derived(wallet.contractAddress);
-    let context = $derived(contractId ? accountContext(contractId) : null);
 
     // Not reactive: nothing renders from it, and $state would proxy it.
     let deps: SetupDeps | null = null;
-    let flowContractId: string | null = null;
+    // The account the running flow belongs to. If the wallet switches, the flow stops.
+    let flowContractId = $state<string | null>(null);
+    let flowContext = $derived(flowContractId ? accountContext(flowContractId) : null);
 
     let plan = $state.raw<StepId[] | null>(null);
     let index = $state(0);
@@ -128,8 +131,11 @@
     let done = $state(false);
     let error = $state.raw<Message | null>(null);
     let notice = $state<string | null>(null);
+    let refreshing = $state(false);
+    let phraseWorking = $state(false);
 
     let step = $derived(plan ? plan[index] : null);
+    let walletChanged = $derived(plan !== null && contractId !== flowContractId);
     let progress = $derived(plan ? `Step ${index + 1} of ${plan.length}` : null);
 
     let intro = $derived.by(() => {
@@ -179,7 +185,7 @@
     function start() {
         const state = accountStatus.state;
         const id = contractId;
-        if (!state || !id || running || busy) return;
+        if (!state || !id || running || busy || refreshing) return;
         const next = planFor(state);
         if (!next) return;
         deps = {
@@ -208,6 +214,17 @@
         notice = message;
     }
 
+    /** Restart, and hold the intro's start button until the account has been read again. */
+    async function restartAndRefresh(message: string | null) {
+        restart(message);
+        refreshing = true;
+        try {
+            await accountStatus.refresh();
+        } finally {
+            refreshing = false;
+        }
+    }
+
     async function finish() {
         if (flowContractId) clearSetupStarted(flowContractId);
         plan = null;
@@ -224,10 +241,10 @@
         }
         const next = plan?.[index + 1];
         if (!next || (state && !stepFits(next, state))) {
-            restart(MOVED);
-        } else {
-            index += 1;
+            await restartAndRefresh(MOVED);
+            return;
         }
+        index += 1;
         if (state) await accountStatus.refresh();
     }
 
@@ -235,19 +252,22 @@
         // Engine errors never carry a phrase; phrase errors stay in RecoveryPhraseStep.
         console.error('[setup]', err);
         if (hasInChain(err, SetupBusyError)) busy = true;
+        // A retry can't succeed from a state the step doesn't start from: start
+        // over from where the account stands.
+        if (!isPasskeyDismissal(err) && hasInChain(err, UnexpectedAccountStateError)) {
+            void restartAndRefresh(MOVED);
+            return;
+        }
         error = isPasskeyDismissal(err) ? DISMISSED : (describeSetupError(err) ?? GENERIC);
         if (hasInChain(err, RecoveryRuleMismatchError)) {
             recoveryKeyData = null;
             // Keep asks for the phrase again; elsewhere the account's rule changed under us.
-            if (step !== 'keep-recovery') {
-                restart(null);
-                void accountStatus.refresh();
-            }
+            if (step !== 'keep-recovery') void restartAndRefresh(null);
         }
     }
 
     async function runStep(work: (d: SetupDeps) => Promise<AccountState | null>) {
-        if (running || busy || !deps) return;
+        if (running || busy || !deps || walletChanged) return;
         running = true;
         error = null;
         notice = null;
@@ -296,10 +316,16 @@
     }
 
     function onPhraseKeyData(keyData: Uint8Array) {
+        if (walletChanged) return;
+        if (step !== 'phrase' && step !== 'enter-phrase' && step !== 'keep-recovery') return;
         recoveryKeyData = keyData;
         error = null;
         // The keep step submits with its own button once it has the key_data.
         if (step !== 'keep-recovery') index += 1;
+    }
+
+    function setPhraseWorking(working: boolean) {
+        phraseWorking = working;
     }
 
     const acceptsRecoveryRule = (keyData: Uint8Array) =>
@@ -307,7 +333,7 @@
 
     function lostPhrase() {
         const s = accountStatus.state;
-        if (!plan || s?.kind !== 'recovery-added') return;
+        if (!plan || phraseWorking || s?.kind !== 'recovery-added') return;
         beforeLostPhrase = { plan, index };
         removeRuleId = s.recoveryRuleId;
         error = null;
@@ -327,7 +353,9 @@
 
 {#if done || plan || intro || error || notice}
     <div class="card preset-tonal-surface p-4 space-y-4" data-testid="setup-wizard">
-        {#if notice}
+        {#if walletChanged}
+            <p class="card preset-tonal-primary p-3" data-testid="setup-notice">{SWITCHED}</p>
+        {:else if notice}
             <p class="card preset-tonal-primary p-3" data-testid="setup-notice">{notice}</p>
         {/if}
 
@@ -335,11 +363,12 @@
             <div class="space-y-2" data-testid="setup-done">
                 <h2 class="h4">Post-quantum protection is on</h2>
                 <p>
-                    Every action on this account now needs both your passkey and your post-quantum
-                    key. The account's rules and signers are listed above.
+                    Signing with your passkey now also needs your post-quantum key. Your recovery
+                    phrase can still act alone; see the warning above. The account's rules and
+                    signers are listed there too.
                 </p>
             </div>
-        {:else if plan && step && context}
+        {:else if plan && step && flowContext && !walletChanged}
             {@const info = STEPS[step]}
             <div class="space-y-4" data-testid="setup-step" data-step={step}>
                 <div class="space-y-1">
@@ -349,11 +378,17 @@
                 </div>
 
                 {#if step === 'phrase'}
-                    <RecoveryPhraseStep mode="new" {context} onkeydata={onPhraseKeyData} />
+                    <RecoveryPhraseStep
+                        mode="new"
+                        context={flowContext}
+                        onkeydata={onPhraseKeyData}
+                        onworking={setPhraseWorking}
+                    />
                 {:else if step === 'enter-phrase'}
                     <RecoveryPhraseStep
                         mode="enter"
-                        {context}
+                        context={flowContext}
+                        onworking={setPhraseWorking}
                         accepts={acceptsRecoveryRule}
                         onkeydata={onPhraseKeyData}
                     />
@@ -361,6 +396,7 @@
                         type="button"
                         class="anchor"
                         data-testid="setup-lost-phrase"
+                        disabled={phraseWorking}
                         onclick={lostPhrase}
                     >
                         I don't have my phrase
@@ -368,7 +404,8 @@
                 {:else if step === 'keep-recovery' && !recoveryKeyData}
                     <RecoveryPhraseStep
                         mode="enter"
-                        {context}
+                        context={flowContext}
+                        onworking={setPhraseWorking}
                         accepts={acceptsRecoveryRule}
                         mismatchMessage="That phrase doesn't match any of this account's recovery rules."
                         onkeydata={onPhraseKeyData}
@@ -423,6 +460,7 @@
                         type="button"
                         class="btn preset-filled-primary-500"
                         data-testid="setup-start-button"
+                        disabled={refreshing}
                         onclick={start}
                     >
                         {intro.button}

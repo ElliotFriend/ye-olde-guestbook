@@ -25,6 +25,7 @@
         mismatchMessage = "That phrase doesn't match this account's recovery rule.",
         submitLabel = 'Check phrase',
         onkeydata,
+        onworking,
     }: {
         mode: 'new' | 'enter';
         context: AccountContext;
@@ -33,6 +34,8 @@
         mismatchMessage?: string;
         submitLabel?: string;
         onkeydata: (keyData: Uint8Array) => void;
+        /** Told when deriving starts and ends, so the parent can hold other actions. */
+        onworking?: (working: boolean) => void;
     } = $props();
 
     // `mode` is fixed for a mount: the wizard mounts one instance per step.
@@ -58,8 +61,24 @@
         confirming = false;
     }
 
+    // A derive still running when this step goes away must not hand up key_data.
+    let destroyed = false;
+
     beforeNavigate(clearSecrets);
-    onDestroy(clearSecrets);
+    onDestroy(() => {
+        destroyed = true;
+        clearSecrets();
+    });
+
+    function setWorking(value: boolean) {
+        working = value;
+        onworking?.(value);
+    }
+
+    function handUp(keyData: Uint8Array) {
+        clearSecrets();
+        if (!destroyed) onkeydata(keyData);
+    }
 
     /** After pagehide cleared it (a page restored from the back-forward cache), start over. */
     function newPhrase() {
@@ -94,21 +113,19 @@
                 "Those words don't match the phrase. Show the words again and check each position.";
             return;
         }
-        working = true;
+        setWorking(true);
         try {
             const keyData = await derive(phrase);
-            if (!keyData) return;
-            clearSecrets();
-            onkeydata(keyData);
+            if (keyData) handUp(keyData);
         } finally {
-            working = false;
+            setWorking(false);
         }
     }
 
     async function submitTyped() {
         if (working) return;
         message = null;
-        working = true;
+        setWorking(true);
         try {
             const keyData = await derive(typed);
             if (!keyData) return;
@@ -116,10 +133,9 @@
                 message = mismatchMessage;
                 return;
             }
-            clearSecrets();
-            onkeydata(keyData);
+            handUp(keyData);
         } finally {
-            working = false;
+            setWorking(false);
         }
     }
 </script>
