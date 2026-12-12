@@ -75,21 +75,39 @@ function isRuleNotFound(err: unknown): boolean {
 }
 
 /**
- * Reads rule IDs 0 .. count-1. Only "context rule not found" means the ID is
- * absent (a deleted rule leaves a gap); any other error aborts. Not
- * `kit.rules.list()`: it gives up after three misses, treats transient errors as
- * misses, and drops expired rules, any of which could hide a recovery rule.
+ * Consecutive missing IDs after which `readAllRules` stops looking and throws.
+ * Each lost-phrase restart leaves one gap, so a run this long is far past any
+ * account the guestbook made.
+ */
+const MAX_CONSECUTIVE_GAPS = 64;
+
+/**
+ * Reads rule IDs from 0 up until it has found `count` rules. The count is the
+ * number of live rules, not the next ID (on testnet it drops from 2 to 1 after
+ * a remove, and the next rule still gets a new, higher ID), so a deleted rule
+ * leaves a gap and live rules can sit at IDs at or above the count. Only
+ * "context rule not found" means an ID is absent; any other error aborts, and
+ * so does a run of gaps too long to be real. Not `kit.rules.list()`: it gives
+ * up after three misses, treats transient errors as misses, and drops expired
+ * rules, any of which could hide a recovery rule.
  */
 export async function readAllRules(kit: Pick<SmartAccountKit, 'rules'>): Promise<ContextRule[]> {
     const count = Number(await kit.rules.count());
     const rules: ContextRule[] = [];
-    for (let id = 0; id < count; id++) {
+    let gaps = 0;
+    for (let id = 0; rules.length < count; id++) {
         try {
             const { result } = await kit.rules.get(id);
             rules.push(result);
+            gaps = 0;
         } catch (err) {
-            if (isRuleNotFound(err)) continue;
-            throw err;
+            if (!isRuleNotFound(err)) throw err;
+            if (++gaps > MAX_CONSECUTIVE_GAPS) {
+                throw new Error(
+                    `Couldn't read every rule on this account: found ${rules.length} of ${count}.`,
+                    { cause: err },
+                );
+            }
         }
     }
     return rules;

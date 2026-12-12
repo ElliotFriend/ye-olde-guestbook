@@ -201,15 +201,32 @@ describe('readAllRules', () => {
         new Error(
             'Failed to fetch context rule 1: HostError: Error(Contract, #3000)\n\nEvent log (newest first): ...',
         );
+    // `count` is the number of live rules (testnet: 2 -> 1 after a remove), not
+    // the next ID, so live rules can sit at IDs at or above it.
     const kitWith = (get: (id: number) => Promise<{ result: ContextRule }>, count = 3) =>
         ({ rules: { count: vi.fn(async () => count), get: vi.fn(get) } }) as never;
+    const liveAt =
+        (...ids: number[]) =>
+        async (id: number) => {
+            if (!ids.includes(id)) throw notFound();
+            return { result: rule0({ id }) };
+        };
 
     it('skips not-found IDs', async () => {
-        const kit = kitWith(async (id) => {
-            if (id === 1) throw notFound();
-            return { result: rule0({ id }) };
-        });
+        const kit = kitWith(liveAt(0, 2, 3), 3);
+        expect((await readAllRules(kit)).map((r) => r.id)).toEqual([0, 2, 3]);
+    });
+    it('finds a rule re-added above a removed one (count 2, IDs 0 and 2)', async () => {
+        const kit = kitWith(liveAt(0, 2), 2);
         expect((await readAllRules(kit)).map((r) => r.id)).toEqual([0, 2]);
+    });
+    it('stops once it has found count rules', async () => {
+        const get = liveAt(0, 1);
+        const kit = kitWith(get, 2);
+        expect((await readAllRules(kit)).map((r) => r.id)).toEqual([0, 1]);
+        expect(
+            (kit as { rules: { get: ReturnType<typeof vi.fn> } }).rules.get,
+        ).toHaveBeenCalledTimes(2);
     });
     it('recognizes a typed ContractError and a wrapped cause', async () => {
         const typed = Object.assign(new Error('The specified context rule does not exist.'), {
@@ -222,7 +239,7 @@ describe('readAllRules', () => {
                 if (id === 1) throw e;
                 return { result: rule0({ id }) };
             }, 2);
-            expect(await readAllRules(kit)).toHaveLength(1);
+            expect((await readAllRules(kit)).map((r) => r.id)).toEqual([0, 2]);
         }
     });
     it('aborts on any other error', async () => {
@@ -236,11 +253,13 @@ describe('readAllRules', () => {
         });
         await expect(readAllRules(net)).rejects.toThrow('network down');
     });
-    it('reads past three consecutive gaps', async () => {
-        const kit = kitWith(async (id) => {
-            if (id >= 1 && id <= 4) throw notFound();
-            return { result: rule0({ id }) };
-        }, 6);
-        expect((await readAllRules(kit)).map((r) => r.id)).toEqual([0, 5]);
+    it('reads past long gaps', async () => {
+        const kit = kitWith(liveAt(0, 40), 2);
+        expect((await readAllRules(kit)).map((r) => r.id)).toEqual([0, 40]);
+    });
+    it('throws instead of guessing when count rules never turn up', async () => {
+        // A rule removed between the count and the scan, or a far larger gap.
+        const kit = kitWith(liveAt(0), 2);
+        await expect(readAllRules(kit)).rejects.toThrow(/found 1 of 2/);
     });
 });
