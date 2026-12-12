@@ -19,7 +19,22 @@ _Filled in with the signing work (phase 2)._
 
 ## Account code upgrade
 
-_Filled in after the spike, with the upgrade flow (phase 3)._
+Guestbook wallets were born on account code `1b5f4534…`. The upgrade moves them
+to `c514d35e…` (stellar-accounts v0.8.0), the code the kit recommends for new
+wallets. Two things make the move worth it. The old code predates the fix for
+advisory GHSA-jpg9-m7w4-c7wc, which lets Delegated signers authorize without
+keys. And v0.8.0 signs over the `preimage-v1` digest, which binds the account
+address into what each signer signs.
+
+The upgrade happens in place, with one passkey-signed `upgrade` call. The
+address, balance, and rules stay the same. The kit lists both hashes in
+`acceptedWasmHashes` and `acceptedBirthWasmHashes`, so a legacy wallet keeps
+connecting until it upgrades, and the kit switches to `preimage-v1` on its own
+afterwards. On testnet the upgrade took 5.79M instructions and cost about
+0.051 XLM.
+
+[Spike findings](#upgrading-account-code-works-in-place) has the first upgrade
+on testnet, and [Upgrade flow](#upgrade-flow) covers where it fits in setup.
 
 ## The verifier
 
@@ -333,9 +348,11 @@ _Filled in with signup (phase 4)._
 An existing account is a passkey-only smart account, usually on the legacy
 account code. The wizard at `/settings`
 ([`SetupWizard.svelte`](../../src/lib/components/Setup/SetupWizard.svelte))
-walks it to the protected state: a recovery rule, then an ML-DSA signer on rule 0. The engine is [`setup.ts`](../../src/lib/stellar/pq/setup.ts); the wizard only
-decides which step to show next. Every step re-reads the account first, so the
-wizard can be opened from any state, in any tab, after any interruption.
+walks it to the protected state: a recovery rule, then an ML-DSA signer on
+rule 0. The engine is [`setup.ts`](../../src/lib/stellar/pq/setup.ts); the
+wizard only decides which step to show next. Every step re-reads the account
+first, so the wizard can be opened from any state it recognizes, in any tab,
+after any interruption.
 
 ### The order, and why
 
@@ -351,10 +368,11 @@ wizard can be opened from any state, in any tab, after any interruption.
    the recovery rule on chain.
 
 The recovery rule goes first on purpose. Once rule 0 needs two keys, a passkey
-that loses PRF (or a lost ML-DSA seed) locks the account, and the recovery rule
-is the way back in. So the account is never left needing both keys without a
-recovery path to fall back on. The phrase is full, immediate control of the
-account, and the wizard says so before it shows the words.
+that is lost or stops giving the same PRF output locks the account. The
+recovery rule is the way back in, though the app can't use it yet (recovery is
+phase 5). So the account is never left needing both keys without a recovery
+path to fall back on. The phrase is full, immediate control of the account, and
+the wizard says so next to the words.
 
 Each step has its own button because Safari wants a user click right before each
 WebAuthn call, so the steps can't chain. A legacy account sees about five
@@ -370,9 +388,9 @@ itself creates. A second passkey, a recovery rule with the wrong policy or
 verifier, or a policy on rule 0 gives `unrecognized`, and the wizard refuses
 with an explanation instead of guessing.
 
-Two `needs-repair` states exist because two interrupted flows can leave them
-behind: an ML-DSA signer on rule 0 with no recovery rule, and more than one
-recovery rule (two tabs, a double submit). The wizard offers a repair for each.
+Two `needs-repair` states exist because a second device acting at the same
+time, or tools outside the app, can leave them behind: an ML-DSA signer on
+rule 0 with no recovery rule, and more than one recovery rule. The wizard offers a repair for each.
 It either adds a recovery rule (after the phrase is shown and confirmed) or
 keeps the one whose key matches the phrase and removes the rest.
 
@@ -381,9 +399,8 @@ keeps the one whose key matches the phrase and removes the rest.
 If the tab closes after the recovery rule lands, the state reads as
 `recovery-added` and the settings page shows "Setup unfinished". The phrase was
 never stored (secrets stay in component state, on screen, and nowhere else), so
-resuming asks for it again. The wizard derives its key and compares
-`sha256(pk)` with the recovery rule's `key_data` before it adds the ML-DSA
-signer. A typo is caught before any transaction.
+resuming asks for it again. The wizard derives its key and compares the
+phrase's `key_data` with the rule's before it adds the ML-DSA signer. A typo is caught before any transaction.
 
 "I don't have my phrase" removes that recovery rule and starts the phrase step
 over with a new one. Removing it is safe because rule 0 doesn't need ML-DSA yet.
@@ -397,7 +414,8 @@ Three things keep a step from landing twice:
 - **An in-flight guard.** A signed auth entry stays valid for 60 ledgers
   (`signatureExpirationLedgers`). After a failed submit, the engine polls until
   the step has landed or the signature has expired, then lets a retry through.
-  It records the expiry in `sessionStorage` so a reload can't skip the wait.
+  It records the expiry in `localStorage`, so neither a reload nor a closed tab
+  can skip the wait.
 - **Re-read, then skip.** Each step reads the rules first and returns early if
   its work is already done.
 
@@ -431,17 +449,18 @@ provider payloads but not byte for byte). The full table with hashes is in
 `scratchpad/spike/NOTES.md`, which is git-excluded; these are the figures that
 matter.
 
-| Step                                   | Instructions | Envelope | Fee (XLM) |
-| -------------------------------------- | ------------ | -------- | --------- |
-| Upgrade code (passkey)                 | 5.79M        | 1,688 B  | 0.051     |
-| Add recovery rule (first on a wallet)  | 7.46M        | 2,708 B  | 0.031     |
-| Add ML-DSA signer to rule 0            | 7.16M        | 2,056 B  | 0.0128    |
-| Guestbook post, both keys              | 9.29M        | 7,416 B  | 0.0314    |
-| Dual-signed repair (add recovery rule) | 11.01M       | 8,176 B  | 0.0311    |
+| Step                                   | Instructions | Envelope | Fee (XLM)      |
+| -------------------------------------- | ------------ | -------- | -------------- |
+| Upgrade code (passkey)                 | 5.79M        | 1,688 B  | 0.051          |
+| Add recovery rule                      | 7.46M        | 2,708 B  | 0.031 to 0.081 |
+| Add ML-DSA signer to rule 0            | 7.16M        | 2,056 B  | 0.0128         |
+| Guestbook post, both keys              | 9.29M        | 7,416 B  | 0.0314         |
+| Dual-signed repair (add recovery rule) | 11.01M       | 8,176 B  | 0.0311         |
 
-The first rule ever added to a wallet is the expensive one (new storage, 0.081
-XLM in one run, about 0.03 afterwards). The same caveat as the main table
-applies: fees move with storage, so compare instructions and bytes.
+The first recovery rule cost 0.031 XLM on one wallet and 0.081 XLM on another:
+on some wallets the first rule allocates new storage. Later rules cost about
+0.03. The same caveat as the main table applies: fees move with
+storage, so compare instructions and bytes.
 
 ### The browser test
 
@@ -463,7 +482,8 @@ provider does. That checklist (Google Password Manager, a security key,
 > setup that page shows the recovery phrase. We hit this in review. Output now
 > goes to a temp folder that global teardown deletes
 > ([`e2e/output.ts`](../../e2e/output.ts)), and phrase words are typed with a
-> helper that keeps them out of step titles. Run the test only against a throwaway account.
+> helper that keeps them out of step titles. Never point it at a real
+> account's `.env`.
 
 ## Recovery (one strategy)
 

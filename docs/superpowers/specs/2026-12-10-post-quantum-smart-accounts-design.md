@@ -544,8 +544,9 @@ output on `get()` is an open question for the spike.
   `get_context_rules_count` is the live rule count, not the next ID, so the
   kit's docstring is wrong.
 - Setup takes a per-account Web Lock, runs an in-flight guard that waits out
-  signature expiry (60 ledgers), and keeps a localStorage marker for the
-  "Setup unfinished" badge.
+  signature expiry (60 ledgers), and keeps two localStorage markers per
+  account: `pq-setup-started` for the "Setup unfinished" badge, and
+  `pq-setup-pending` for the in-flight guard.
 - Two `needs-repair` states exist (signer without a recovery rule, and multiple
   recovery rules), each with a repair.
 - Resume asks for the phrase again and checks it against the recovery rule's
