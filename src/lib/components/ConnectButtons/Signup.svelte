@@ -5,7 +5,7 @@
     import { toaster } from '#lib/toaster.js';
     import { account, userDismissedPasskey } from '#lib/stellar/smartAccountClient.js';
     import { registrationPrfFrom } from '#lib/stellar/pq/prf.js';
-    import { setPendingFirstPrf } from '#lib/state/pendingSetup.js';
+    import { handOffSignupPrf } from '#lib/state/pendingSetup.js';
     import { PUBLIC_NATIVE_TOKEN_CONTRACT } from '$app/env/public';
     import { wallet } from '#lib/state/UserState.svelte.js';
 
@@ -50,13 +50,21 @@
                 console.warn('[fund]', fundResult.error);
             }
 
+            // The kit connected before funding ran, so a logout (or another
+            // signup) may have ended this session since. Hand off to the wizard
+            // only while the kit still holds this account. The page state is
+            // what marks the visit as a hand-off; it carries only the account.
+            const stillConnected = account.contractId === contractId;
+            const handoff = { state: { signupHandoff: contractId } };
             if (prf.output) {
                 // The wizard's Derive step counts this as the first derivation.
-                setPendingFirstPrf(contractId, prf.output);
-                await goto(resolve('/settings?setup=1'));
+                // Zeroed instead if the session ended.
+                if (handOffSignupPrf(contractId, prf.output, account.contractId)) {
+                    await goto(resolve('/settings?setup=1'), handoff);
+                }
             } else if (prf.enabled) {
                 // PRF works, but create() gave no output: Derive runs both ceremonies.
-                await goto(resolve('/settings?setup=1'));
+                if (stillConnected) await goto(resolve('/settings?setup=1'), handoff);
             } else {
                 toaster.info({
                     title: 'Account created',

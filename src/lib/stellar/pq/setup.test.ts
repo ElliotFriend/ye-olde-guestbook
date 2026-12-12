@@ -1,4 +1,10 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+
+// Pass-through spy, so a test can see when key derivation runs.
+vi.mock('./derive', async (importOriginal) => {
+    const actual = await importOriginal<typeof import('./derive')>();
+    return { ...actual, deriveSigningSeed: vi.fn(actual.deriveSigningSeed) };
+});
 import { xdr, type contract } from '@stellar/stellar-sdk';
 import type { SmartAccountKit } from 'smart-account-kit';
 import type { AccountContext, AccountState } from './accountState';
@@ -346,6 +352,23 @@ describe('deriveStableSigningKey', () => {
         const { publicKey } = await deriveStableSigningKey(deps, prf(4));
         expect(publicKey).toEqual(await publicKeyFor(4));
         // A second ceremony would throw "unexpected ceremony".
+    });
+
+    it('runs the confirming ceremony before any key derivation when given the first output', async () => {
+        const seeds = vi.mocked(deriveSigningSeed);
+        seeds.mockClear();
+        let derivationsBeforeCeremony = -1;
+        const deps = {
+            ctx,
+            ceremony: async () => {
+                derivationsBeforeCeremony = seeds.mock.calls.length;
+                return prf(4);
+            },
+        };
+        const { publicKey } = await deriveStableSigningKey(deps, prf(4));
+        expect(derivationsBeforeCeremony).toBe(0);
+        expect(seeds).toHaveBeenCalledTimes(2);
+        expect(publicKey).toEqual(await publicKeyFor(4));
     });
 
     it('rejects with UnstablePrfError when the keys differ', async () => {

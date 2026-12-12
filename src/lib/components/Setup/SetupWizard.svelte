@@ -11,7 +11,8 @@
     RecoveryPhraseStep, which hands up key_data. After signup, the intro button
     takes signup's PRF output and runs Derive with it at once, so the secret
     never sits in component state while the intro is open, and Derive needs
-    only one more prompt.
+    only one more prompt. If that prompt's key doesn't match signup's, Derive
+    falls back once to its usual two prompts before it calls the PRF unstable.
 -->
 <script lang="ts">
     import LoaderCircle from '@lucide/svelte/icons/loader-circle';
@@ -49,6 +50,7 @@
     import RecoveryPhraseStep from './RecoveryPhraseStep.svelte';
     import {
         LOST_PHRASE_PLAN,
+        deriveAfterSignup,
         hasInChain,
         matchesRecoveryRule,
         prfFailedAtStart,
@@ -75,7 +77,7 @@
 
     /** The Derive body while it runs with signup's PRF output as the first derivation. */
     const DERIVE_AFTER_SIGNUP =
-        "Your passkey asks once more. Setup derives your post-quantum key again and checks that it matches the one from signup, so a passkey that can't produce it reliably is caught before anything is submitted.";
+        "Your passkey asks once more. Setup derives your post-quantum key again and checks that it matches the one from signup, so a passkey that can't produce it reliably is caught before anything is submitted. If they don't match, it asks twice more and checks those two instead.";
 
     const STEPS: Record<StepId, { title: string; body: string; button?: string }> = {
         derive: {
@@ -232,11 +234,14 @@
         if (first) void deriveWithSignupPrf(first);
     }
 
-    /** Run Derive at once with signup's PRF output; zero it however that ends. */
+    /**
+     * Run Derive at once with signup's PRF output, falling back once to the
+     * two-ceremony Derive on a mismatch; zero it however that ends.
+     */
     async function deriveWithSignupPrf(first: Uint8Array) {
         derivingWithSignupPrf = true;
         try {
-            await runStep('derive', (d) => deriveKey(d, first));
+            await runStep('derive', (d) => deriveAfterSignup((f) => deriveKey(d, f), first));
         } finally {
             first.fill(0);
             derivingWithSignupPrf = false;

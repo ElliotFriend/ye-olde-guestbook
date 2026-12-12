@@ -30,16 +30,19 @@
                 accountState.problem === 'multiple-recovery-rules'),
     );
 
-    // Signup sends a PRF-capable passkey here with `?setup=1`. Each navigation
-    // that arrives with it bumps this, so a second signup in the same page
-    // session is handled too. Keyed by navigation, not by href: the shallow
+    // Signup sends a PRF-capable passkey here with `?setup=1`, and marks that
+    // navigation as a hand-off with page state naming the new account. Each
+    // navigation that arrives with `?setup=1` bumps this, so a second signup in
+    // the same page session is handled too. Keyed by navigation, not by href: the shallow
     // goto below leaves `page.url` unchanged.
     let setupNavigation = $state(0);
     let handledSetupNavigation = 0;
     afterNavigate(({ to }) => {
         if (to?.url.searchParams.get('setup') === '1') setupNavigation += 1;
     });
-    // The account `?setup=1` opened the wizard for, kept after the URL drops it.
+    // The account signup's hand-off opened the wizard for, kept after the URL
+    // drops `?setup=1`. A bookmarked or replayed `?setup=1` carries no
+    // hand-off state, so it leaves this alone and the fallback copy still shows.
     let openedFromSignupFor = $state<string | null>(null);
     let setupArea = $state<HTMLElement>();
     // Shown to a current-code passkey-only account that hasn't begun setup:
@@ -60,7 +63,9 @@
         if (setupNavigation === handledSetupNavigation || !accountState) return;
         handledSetupNavigation = setupNavigation;
         if (accountState.kind === 'passkey-only' || accountState.kind === 'recovery-added') {
-            openedFromSignupFor = contractId;
+            if (contractId && page.state.signupHandoff === contractId) {
+                openedFromSignupFor = contractId;
+            }
             setupArea?.scrollIntoView({ block: 'start' });
         } else {
             clearPendingFirstPrf();
@@ -68,7 +73,7 @@
         void goto(resolve('/settings'), {
             replace: true,
             shallow: true,
-            state: page.state,
+            state: { ...page.state, signupHandoff: undefined },
         });
     });
 </script>

@@ -1,5 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { clearPendingFirstPrf, setPendingFirstPrf, takePendingFirstPrf } from './pendingSetup';
+import {
+    clearOnPagehide,
+    clearPendingFirstPrf,
+    handOffSignupPrf,
+    setPendingFirstPrf,
+    takePendingFirstPrf,
+} from './pendingSetup';
 
 const A = 'CA';
 const B = 'CB';
@@ -77,5 +83,58 @@ describe('pendingSetup', () => {
         clearPendingFirstPrf();
         expect(isZero(value)).toBe(true);
         expect(takePendingFirstPrf(A)).toBeNull();
+    });
+
+    it('an untaken value is gone once 120 seconds of wall-clock time pass, even if the timer has not fired', () => {
+        const value = prf(7);
+        setPendingFirstPrf(A, value);
+        // A frozen (back-forward cache) or throttled timer: the clock moves, the timer doesn't.
+        vi.setSystemTime(Date.now() + 120_000);
+        expect(takePendingFirstPrf(A)).toBeNull();
+        expect(isZero(value)).toBe(true);
+    });
+
+    it('a value taken just before it expires is returned', () => {
+        const value = prf(7);
+        setPendingFirstPrf(A, value);
+        vi.setSystemTime(Date.now() + 119_999);
+        expect(takePendingFirstPrf(A)).toBe(value);
+        expect(isZero(value)).toBe(false);
+    });
+
+    it('pagehide zeroes it', () => {
+        const target = new EventTarget();
+        clearOnPagehide(target);
+        const value = prf(7);
+        setPendingFirstPrf(A, value);
+        target.dispatchEvent(new Event('pagehide'));
+        expect(isZero(value)).toBe(true);
+        expect(takePendingFirstPrf(A)).toBeNull();
+    });
+
+    describe('handOffSignupPrf', () => {
+        it('holds it when the kit is still connected to the new account', () => {
+            const value = prf(7);
+            expect(handOffSignupPrf(A, value, A)).toBe(true);
+            expect(takePendingFirstPrf(A)).toBe(value);
+            expect(isZero(value)).toBe(false);
+        });
+
+        it('zeroes it when the session ended before the hand-off', () => {
+            const value = prf(7);
+            expect(handOffSignupPrf(A, value, undefined)).toBe(false);
+            expect(isZero(value)).toBe(true);
+            expect(takePendingFirstPrf(A)).toBeNull();
+        });
+
+        it("zeroes it and keeps another signup's value when the kit holds another account", () => {
+            const other = prf(9);
+            setPendingFirstPrf(B, other);
+            const value = prf(7);
+            expect(handOffSignupPrf(A, value, B)).toBe(false);
+            expect(isZero(value)).toBe(true);
+            expect(takePendingFirstPrf(B)).toBe(other);
+            expect(isZero(other)).toBe(false);
+        });
     });
 });

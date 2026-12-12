@@ -151,6 +151,27 @@ export function prfFailedAtStart(
     );
 }
 
+/**
+ * Derive with signup's PRF output as the first derivation. If create() and
+ * get() gave different keys, that may be the provider treating the two
+ * differently rather than an unstable PRF, so run the plain two-ceremony
+ * Derive once before giving up. `first` is zeroed however this ends.
+ */
+export async function deriveAfterSignup<T>(
+    derive: (first?: Uint8Array) => Promise<T>,
+    first: Uint8Array,
+): Promise<T> {
+    try {
+        return await derive(first);
+    } catch (err: unknown) {
+        if (!hasInChain(err, UnstablePrfError)) throw err;
+        first.fill(0);
+        return await derive();
+    } finally {
+        first.fill(0);
+    }
+}
+
 /** Whether `err` or anything in its `cause` chain is an instance of `ctor` (cycle-safe). */
 export function hasInChain(err: unknown, ctor: abstract new (...args: never[]) => Error): boolean {
     const seen = new Set<unknown>();

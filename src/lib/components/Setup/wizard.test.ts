@@ -5,6 +5,7 @@ import { UnstablePrfError } from '#lib/stellar/pq/setup.js';
 import {
     LOST_PHRASE_PLAN,
     checkConfirmation,
+    deriveAfterSignup,
     hasInChain,
     matchesRecoveryRule,
     pickConfirmationIndexes,
@@ -313,5 +314,66 @@ describe('withStartedFlag', () => {
             );
         }
         expect(marked).toBe(0);
+    });
+});
+
+describe('deriveAfterSignup', () => {
+    const output = () => new Uint8Array(32).fill(7);
+    const isZero = (bytes: Uint8Array) => bytes.every((b) => b === 0);
+
+    it("derives with signup's output and zeroes it", async () => {
+        const first = output();
+        const calls: (Uint8Array | undefined)[] = [];
+        const result = await deriveAfterSignup(async (f) => {
+            calls.push(f);
+            return 'key';
+        }, first);
+        expect(result).toBe('key');
+        expect(calls).toEqual([first]);
+        expect(isZero(first)).toBe(true);
+    });
+
+    it("falls back once to the two-ceremony Derive when create() and get() don't match", async () => {
+        const first = output();
+        const calls: (Uint8Array | undefined)[] = [];
+        let zeroedBeforeFallback = false;
+        const result = await deriveAfterSignup(async (f) => {
+            calls.push(f);
+            if (f) throw new UnstablePrfError();
+            zeroedBeforeFallback = isZero(first);
+            return 'key';
+        }, first);
+        expect(result).toBe('key');
+        expect(calls).toEqual([first, undefined]);
+        expect(zeroedBeforeFallback).toBe(true);
+        expect(isZero(first)).toBe(true);
+    });
+
+    it('passes on a mismatch from the fallback itself', async () => {
+        const first = output();
+        let calls = 0;
+        await expect(
+            deriveAfterSignup(async () => {
+                calls += 1;
+                throw new UnstablePrfError();
+            }, first),
+        ).rejects.toBeInstanceOf(UnstablePrfError);
+        expect(calls).toBe(2);
+        expect(isZero(first)).toBe(true);
+    });
+
+    it('does not fall back on other errors', async () => {
+        for (const err of [new PrfUnavailableError(), new Error('dismissed')]) {
+            const first = output();
+            let calls = 0;
+            await expect(
+                deriveAfterSignup(async () => {
+                    calls += 1;
+                    throw err;
+                }, first),
+            ).rejects.toBe(err);
+            expect(calls).toBe(1);
+            expect(isZero(first)).toBe(true);
+        }
     });
 });
