@@ -9,6 +9,10 @@ export interface StateDescription {
     details: string[];
 }
 
+/** Under the badge for a current-code passkey-only account; the setup button stays. */
+export const NO_PRF_FALLBACK_DETAIL =
+    "Some passkeys can't produce the secret this app derives a post-quantum key from. This account works normally, protected by your passkey alone. You can try setting up post-quantum protection; if this passkey can't, nothing changes.";
+
 export const PASSKEY_ONLY_DETAIL =
     'Your passkey alone controls this account. A quantum computer that can break P-256 could act as you.';
 

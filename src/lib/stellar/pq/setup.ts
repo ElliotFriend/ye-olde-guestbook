@@ -465,7 +465,8 @@ async function signingPublicKey(prfOutput: Uint8Array, ctx: AccountContext): Pro
  * Derives the account's ML-DSA public key from two PRF outputs and checks they
  * agree, so a provider that doesn't return a stable PRF is caught before any
  * transaction. The first output is `first` (signup's create) or a ceremony;
- * the second is always a ceremony. Every PRF output is zeroed.
+ * the second is always a ceremony. Both outputs are in hand before either key
+ * is derived. Every PRF output is zeroed.
  */
 export async function deriveStableSigningKey(
     deps: Pick<SetupDeps, 'ctx' | 'ceremony'>,
@@ -474,12 +475,15 @@ export async function deriveStableSigningKey(
     let a: Uint8Array | null = first ?? null;
     let b: Uint8Array | null = null;
     try {
+        // Both ceremonies before any key derivation: with `first`, the one
+        // prompt follows the click with no keygen in between (Safari only
+        // allows a passkey prompt right after a click).
         if (!a) a = await deps.ceremony();
         if (!a) throw new PrfUnavailableError();
-        const firstKey = await signingPublicKey(a, deps.ctx);
-        a.fill(0);
         b = await deps.ceremony();
         if (!b) throw new PrfUnavailableError();
+        const firstKey = await signingPublicKey(a, deps.ctx);
+        a.fill(0);
         const secondKey = await signingPublicKey(b, deps.ctx);
         if (!equalBytes(firstKey, secondKey)) throw new UnstablePrfError();
         return { publicKey: firstKey, keyData: keyDataFor(firstKey) };

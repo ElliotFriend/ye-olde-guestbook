@@ -6,4 +6,8 @@ declare namespace App {
     // interface PageData {}
     // interface Error {}
     // interface Platform {}
+    interface PageState {
+        /** Set by signup's goto to the settings page: the new account, never a secret. */
+        signupHandoff?: string;
+    }
 }

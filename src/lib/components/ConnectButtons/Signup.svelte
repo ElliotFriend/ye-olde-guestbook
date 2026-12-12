@@ -1,7 +1,11 @@
 <script lang="ts">
     import { Dialog, Portal } from '@skeletonlabs/skeleton-svelte';
+    import { goto } from '$app/navigation';
+    import { resolve } from '$app/paths';
     import { toaster } from '#lib/toaster.js';
     import { account, userDismissedPasskey } from '#lib/stellar/smartAccountClient.js';
+    import { registrationPrfFrom } from '#lib/stellar/pq/prf.js';
+    import { handOffSignupPrf } from '#lib/state/pendingSetup.js';
     import { PUBLIC_NATIVE_TOKEN_CONTRACT } from '$app/env/public';
     import { wallet } from '#lib/state/UserState.svelte.js';
 
@@ -14,10 +18,8 @@
         isSigningUp = true;
         console.log('signing up');
         try {
-            const { fundResult, submitResult } = await account.createWallet(
-                'Ye Olde Guestbook',
-                username,
-                {
+            const { rawResponse, contractId, fundResult, submitResult } =
+                await account.createWallet('Ye Olde Guestbook', username, {
                     // deploys the smart account through the relayer and
                     // connects once the deployment has landed
                     autoSubmit: true,
@@ -26,10 +28,18 @@
                     autoFund: true,
                     // required when `autoFund: true`
                     nativeTokenContract: PUBLIC_NATIVE_TOKEN_CONTRACT,
-                },
-            );
+                });
+
+            // Read the PRF result first: this copies the output and zeroes the
+            // response's buffer, so a deploy that reports failure leaves no
+            // secret behind. (If createWallet throws, we never see rawResponse
+            // and can't zero it.) No rawResponse counts as no PRF.
+            const prf = rawResponse
+                ? registrationPrfFrom(rawResponse)
+                : { enabled: false, output: null };
 
             if (!submitResult?.success) {
+                prf.output?.fill(0);
                 throw submitResult?.error ?? new Error('failed to deploy smart account');
             }
 
@@ -38,6 +48,29 @@
             // Funding is a convenience, not a reason to fail signup.
             if (fundResult && !fundResult.success) {
                 console.warn('[fund]', fundResult.error);
+            }
+
+            // The kit connected before funding ran, so a logout (or another
+            // signup) may have ended this session since. Hand off to the wizard
+            // only while the kit still holds this account. The page state is
+            // what marks the visit as a hand-off; it carries only the account.
+            const stillConnected = account.contractId === contractId;
+            const handoff = { state: { signupHandoff: contractId } };
+            if (prf.output) {
+                // The wizard's Derive step counts this as the first derivation.
+                // Zeroed instead if the session ended.
+                if (handOffSignupPrf(contractId, prf.output, account.contractId)) {
+                    await goto(resolve('/settings?setup=1'), handoff);
+                }
+            } else if (prf.enabled) {
+                // PRF works, but create() gave no output: Derive runs both ceremonies.
+                if (stillConnected) await goto(resolve('/settings?setup=1'), handoff);
+            } else {
+                toaster.info({
+                    title: 'Account created',
+                    description:
+                        "This passkey didn't report support for the post-quantum key, so for now the account is protected by your passkey alone.",
+                });
             }
         } catch (err: unknown) {
             if (userDismissedPasskey(err)) {

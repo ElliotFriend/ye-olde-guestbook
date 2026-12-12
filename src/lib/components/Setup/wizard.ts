@@ -2,6 +2,8 @@
 // whether a state fits a step, and the recovery phrase confirmation check.
 import { equalBytes } from '@noble/post-quantum/utils.js';
 import type { AccountState } from '#lib/stellar/pq/accountState.js';
+import { PrfUnavailableError } from '#lib/stellar/pq/cosigner.js';
+import { UnstablePrfError } from '#lib/stellar/pq/setup.js';
 
 export type StepId =
     /** Two PRF ceremonies that must agree; nothing is submitted. */
@@ -108,6 +110,66 @@ export function checkConfirmation(phrase: string, indexes: number[], answers: st
         const answer = answers[i].trim().toLowerCase();
         return answer !== '' && words[index] === answer;
     });
+}
+
+/**
+ * Run one step's work and set the "setup started" flag (through `mark`) at the
+ * point where leaving would leave setup unfinished. A step that submits marks
+ * it before it submits, so a transaction that lands is never missed. Derive
+ * submits nothing and marks it only once it succeeds: a passkey that fails or
+ * refuses Derive can't finish setup, so nothing should nag about it. The
+ * phrase steps submit nothing and never mark it.
+ */
+export async function withStartedFlag<T>(
+    step: StepId,
+    mark: () => void,
+    work: () => Promise<T>,
+): Promise<T> {
+    const submits = step !== 'derive' && step !== 'phrase' && step !== 'enter-phrase';
+    if (submits) mark();
+    const result = await work();
+    if (step === 'derive') mark();
+    return result;
+}
+
+/**
+ * Whether a step error means this passkey can't get setup anywhere: Derive, as
+ * the plan's first step, found its PRF missing or unstable. Derive submits
+ * nothing, so the account is as it was. A "setup started" flag left by an
+ * earlier session should go, so the passkey isn't asked to finish setup it
+ * can't finish.
+ */
+export function prfFailedAtStart(
+    plan: readonly StepId[] | null,
+    index: number,
+    err: unknown,
+): boolean {
+    return (
+        index === 0 &&
+        plan?.[0] === 'derive' &&
+        (hasInChain(err, PrfUnavailableError) || hasInChain(err, UnstablePrfError))
+    );
+}
+
+/**
+ * Derive with signup's PRF output as the first derivation. If create() and
+ * get() gave different keys, that may be the provider treating the two
+ * differently rather than an unstable PRF, so run the plain two-ceremony
+ * Derive once before giving up. `first` is zeroed however this ends.
+ */
+export async function deriveAfterSignup<T>(
+    derive: (first?: Uint8Array) => Promise<T>,
+    first: Uint8Array,
+): Promise<T> {
+    try {
+        return await derive(first);
+    } catch (err: unknown) {
+        if (!hasInChain(err, UnstablePrfError)) throw err;
+        first.fill(0);
+        return await derive();
+    } finally {
+        first.fill(0);
+    }
 }
 
 /** Whether `err` or anything in its `cause` chain is an instance of `ctor` (cycle-safe). */

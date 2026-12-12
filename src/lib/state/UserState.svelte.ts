@@ -1,4 +1,5 @@
 import { account } from '#lib/stellar/smartAccountClient.js';
+import { clearPendingFirstPrf } from '#lib/state/pendingSetup.js';
 
 class Wallet {
     contractAddress: string | null = $state(null);
@@ -8,7 +9,11 @@ class Wallet {
             'walletConnected',
             ({ contractId }) => (this.contractAddress = contractId),
         );
-        account.events.on('walletDisconnected', () => (this.contractAddress = null));
+        account.events.on('walletDisconnected', () => {
+            this.contractAddress = null;
+            // Signup's PRF output never outlives the session it came from.
+            clearPendingFirstPrf();
+        });
     }
 }
 

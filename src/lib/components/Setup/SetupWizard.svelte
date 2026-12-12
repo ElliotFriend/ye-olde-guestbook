@@ -3,14 +3,21 @@
     passkey-only account, resume one that has a recovery rule, or repair one
     that needs it. It opens on an intro and submits nothing until the user
     clicks; every step that prompts for the passkey has its own button (Safari
-    only allows a passkey prompt right after a click). After each engine step
-    it looks at the state the step returned, not at whether it resolved, to
-    pick the next screen. It never holds a recovery phrase: that lives only in
-    RecoveryPhraseStep, which hands up key_data.
+    only allows a passkey prompt right after a click). It marks setup started
+    only once Derive succeeds or a step is about to submit, so a passkey that
+    can't get past Derive isn't asked to finish. After each engine step it
+    looks at the state the step returned, not at whether it resolved, to pick
+    the next screen. It never holds a recovery phrase: that lives only in
+    RecoveryPhraseStep, which hands up key_data. After signup, the intro button
+    takes signup's PRF output and runs Derive with it at once, so the secret
+    never sits in component state while the intro is open, and Derive needs
+    only one more prompt. If that prompt's key doesn't match signup's, Derive
+    falls back once to its usual two prompts before it calls the PRF unstable.
 -->
 <script lang="ts">
     import LoaderCircle from '@lucide/svelte/icons/loader-circle';
     import { wallet } from '#lib/state/UserState.svelte.js';
+    import { takePendingFirstPrf } from '#lib/state/pendingSetup.js';
     import {
         accountStatus,
         clearSetupStarted,
@@ -43,10 +50,13 @@
     import RecoveryPhraseStep from './RecoveryPhraseStep.svelte';
     import {
         LOST_PHRASE_PLAN,
+        deriveAfterSignup,
         hasInChain,
         matchesRecoveryRule,
+        prfFailedAtStart,
         planFor,
         stepFits,
+        withStartedFlag,
         type StepId,
     } from './wizard.js';
 
@@ -64,6 +74,10 @@
     const MOVED =
         'Your account changed while that step ran, so setup starts again from where the account now stands.';
     const SWITCHED = 'You switched accounts, so setup stopped. Start again to set up this account.';
+
+    /** The Derive body while it runs with signup's PRF output as the first derivation. */
+    const DERIVE_AFTER_SIGNUP =
+        "Your passkey asks once more. Setup derives your post-quantum key again and checks that it matches the one from signup, so a passkey that can't produce it reliably is caught before anything is submitted. If they don't match, it asks twice more and checks those two instead.";
 
     const STEPS: Record<StepId, { title: string; body: string; button?: string }> = {
         derive: {
@@ -135,6 +149,9 @@
     let notice = $state<string | null>(null);
     let refreshing = $state(false);
     let phraseWorking = $state(false);
+    // True only while Derive runs with signup's PRF output. The output itself
+    // is never component state.
+    let derivingWithSignupPrf = $state(false);
 
     let step = $derived(plan ? plan[index] : null);
     let walletChanged = $derived(plan !== null && contractId !== flowContractId);
@@ -147,7 +164,7 @@
             case 'passkey-only':
                 return {
                     title: 'Post-quantum protection',
-                    body: `Setup adds a post-quantum key to your account, next to your passkey, and a recovery rule for a phrase you write down. Expect about ${s.code === 'legacy' ? 'five' : 'four'} passkey prompts. Your account address doesn't change.`,
+                    body: `Setup adds a post-quantum key to your account, next to your passkey, and a recovery rule for a phrase you write down. ${s.code === 'legacy' ? 'Expect about five passkey prompts.' : 'Expect about four passkey prompts, or three right after signup.'} Your account address doesn't change.`,
                     warn: true,
                     button: 'Upgrade to post-quantum protection',
                 };
@@ -201,14 +218,34 @@
                 waiting = true;
             },
         };
+        // Taken on this click, not on mount; null unless signup just handed one over.
+        let first = takePendingFirstPrf(id);
+        if (first && next[0] !== 'derive') {
+            first.fill(0);
+            first = null;
+        }
         flowContractId = id;
         clearKeys();
         error = null;
         notice = null;
         index = 0;
         plan = next;
-        markSetupStarted(id);
         void accountStatus.refresh();
+        if (first) void deriveWithSignupPrf(first);
+    }
+
+    /**
+     * Run Derive at once with signup's PRF output, falling back once to the
+     * two-ceremony Derive on a mismatch; zero it however that ends.
+     */
+    async function deriveWithSignupPrf(first: Uint8Array) {
+        derivingWithSignupPrf = true;
+        try {
+            await runStep('derive', (d) => deriveAfterSignup((f) => deriveKey(d, f), first));
+        } finally {
+            first.fill(0);
+            derivingWithSignupPrf = false;
+        }
     }
 
     /** Back to the intro, which reads the account's state afresh. */
@@ -257,6 +294,12 @@
         // Engine errors never carry a phrase; phrase errors stay in RecoveryPhraseStep.
         console.error('[setup]', err);
         if (hasInChain(err, SetupBusyError)) busy = true;
+        // A passkey without stable PRF can't finish: drop a "Setup unfinished"
+        // left by an earlier session.
+        if (flowContractId && prfFailedAtStart(plan, index, err)) {
+            clearSetupStarted(flowContractId);
+            void accountStatus.refresh();
+        }
         // The kit holds another wallet now: stop, as when the wallet switches between steps.
         if (hasInChain(err, WalletChangedError)) {
             void restartAndRefresh(SWITCHED);
@@ -276,15 +319,23 @@
         }
     }
 
-    async function runStep(work: (d: SetupDeps) => Promise<AccountState | null>) {
-        if (running || busy || !deps || walletChanged) return;
+    /** Mark setup started for the flow's account; refresh so the badge reads it. */
+    function markStarted() {
+        if (!flowContractId) return;
+        markSetupStarted(flowContractId);
+        void accountStatus.refresh();
+    }
+
+    async function runStep(id: StepId, work: (d: SetupDeps) => Promise<AccountState | null>) {
+        const d = deps;
+        if (running || busy || !d || walletChanged) return;
         running = true;
         error = null;
         notice = null;
         waiting = false;
         pollWarning = false;
         try {
-            await afterStep(await work(deps));
+            await afterStep(await withStartedFlag(id, markStarted, () => work(d)));
         } catch (err: unknown) {
             onStepError(err);
         } finally {
@@ -294,7 +345,7 @@
         }
     }
 
-    /** Signup (a later task) will pass its first PRF output as `first`. */
+    /** `first` is signup's PRF output, when there is one; deriveStableSigningKey zeroes it. */
     async function deriveKey(d: SetupDeps, first?: Uint8Array): Promise<null> {
         const { keyData } = await deriveStableSigningKey(d, first);
         signingKeyData = keyData;
@@ -309,21 +360,27 @@
     function runCurrent() {
         switch (step) {
             case 'derive':
-                return runStep((d) => deriveKey(d));
+                return runStep('derive', (d) => deriveKey(d));
             case 'code':
-                return runStep((d) => upgradeCode(d));
+                return runStep('code', (d) => upgradeCode(d));
             case 'recovery':
-                return runStep((d) => addRecoveryRule(d, required(recoveryKeyData)));
+                return runStep('recovery', (d) => addRecoveryRule(d, required(recoveryKeyData)));
             case 'signer':
-                return runStep((d) =>
+                return runStep('signer', (d) =>
                     addSigningKey(d, required(signingKeyData), required(recoveryKeyData)),
                 );
             case 'remove-recovery':
-                return runStep((d) => removeRecoveryRule(d, required(removeRuleId)));
+                return runStep('remove-recovery', (d) =>
+                    removeRecoveryRule(d, required(removeRuleId)),
+                );
             case 'repair-recovery':
-                return runStep((d) => repairAddRecoveryRule(d, required(recoveryKeyData)));
+                return runStep('repair-recovery', (d) =>
+                    repairAddRecoveryRule(d, required(recoveryKeyData)),
+                );
             case 'keep-recovery':
-                return runStep((d) => repairKeepRecoveryRule(d, required(recoveryKeyData)));
+                return runStep('keep-recovery', (d) =>
+                    repairKeepRecoveryRule(d, required(recoveryKeyData)),
+                );
         }
     }
 
@@ -386,7 +443,11 @@
                 <div class="space-y-1">
                     <p class="text-sm opacity-80" data-testid="setup-step-progress">{progress}</p>
                     <h2 class="h4">{info.title}</h2>
-                    <p>{info.body}</p>
+                    <p>
+                        {step === 'derive' && derivingWithSignupPrf
+                            ? DERIVE_AFTER_SIGNUP
+                            : info.body}
+                    </p>
                 </div>
 
                 {#if step === 'phrase'}

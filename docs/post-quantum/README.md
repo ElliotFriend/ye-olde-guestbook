@@ -344,7 +344,129 @@ doesn't arise.
 
 ## New-user flow
 
-_Filled in with signup (phase 4)._
+Signup reuses the upgrade wizard. A new account is just a passkey-only account
+on the current code, so signup deploys it, then sends the user to `/settings`
+to run the same steps. What signup adds is one shortcut: the passkey's
+`create()` call can already hand back PRF output, and that output counts as the
+first of the two derivations.
+
+1. **`create()` asks for PRF** (prompt 1). The kit deploys the account on
+   `c514d35e…` through the relayer, with the passkey as its only signer, and
+   Friendbot tops it up.
+2. **Signup reads the PRF result** with
+   [`registrationPrfFrom`](../../src/lib/stellar/pq/prf.ts) before it looks at
+   the deploy result. That copies the output and zeroes the response's buffer,
+   so a deploy that reports failure leaves nothing behind. If `createWallet`
+   throws instead, the app never sees the response, so it can't zero that
+   buffer.
+3. **It picks one of three branches**
+   ([`Signup.svelte`](../../src/lib/components/ConnectButtons/Signup.svelte)):
+   - **Output at `create()`.** The output is held in memory for the wizard, and
+     signup navigates to `/settings?setup=1`. Both happen only if the kit is
+     still connected to the new account; see below.
+   - **PRF enabled, no output.** Some providers say PRF works but return
+     nothing until a `get()`. Nothing is held. Signup still goes to
+     `/settings?setup=1`, and Derive runs both ceremonies, as in the upgrade
+     flow.
+   - **Neither.** The passkey didn't report PRF support, so signup shows an
+     "Account created" toast and stays put. See
+     [Fallback without PRF](#fallback-without-prf).
+
+### Holding the output for the wizard
+
+[`pendingSetup.ts`](../../src/lib/state/pendingSetup.ts) keeps the output in a
+module variable. It isn't reactive state, and it never reaches `localStorage`,
+IndexedDB, or the URL. It is zeroed when:
+
+- the wizard takes it for another account,
+- a newer output replaces it,
+- 120 seconds of wall-clock time pass (a timer clears it, and taking it checks
+  the clock too, since a page frozen in the back-forward cache or throttled in
+  a background tab can delay the timer),
+- the page is hidden or unloaded (`pagehide`),
+- the user logs out (the wallet's disconnect event clears it), or
+- `/settings?setup=1` lands on an account that can't use it.
+
+The kit connects the new account before Friendbot funding runs, so a logout
+during funding would find nothing to clear yet. Signup checks that the kit
+still holds the new account before it hands the output over. If it doesn't,
+signup zeroes the output and stays put, and an output held for another signup
+is left alone.
+
+Taking it returns it once. The wizard takes it on the click of the intro
+button, not when the page mounts, so the secret never sits in component state
+while the intro is open. Until that click it waits in module memory, for up to
+120 seconds.
+If the plan starts with Derive, Derive runs in that same click with the held
+output as its first derivation and asks for one passkey prompt, not two. If
+that prompt's key doesn't match the one from `create()`, Derive falls back once
+to its normal two ceremonies and checks those instead, so a provider whose
+`create()` and `get()` outputs differ isn't written off as unstable. Only a
+mismatch between those two `get()` calls stops setup. The held output is
+zeroed afterwards however Derive ends. If Derive fails for another reason, the
+retry button runs the normal two-ceremony Derive from a fresh click.
+
+### Prompts
+
+A PRF signup is four passkey prompts: one at `create()`, then Derive (one),
+the recovery rule (one), and the ML-DSA signer (one). The wizard's intro says
+"Expect about four passkey prompts, or three right after signup", counting only
+the prompts it asks for. "Three" holds only when the hand-off happened and the
+keys matched: it is four on the PRF-enabled, no-output branch, and when the
+intro is clicked after the 120-second window, and five when the hand-off's
+keys don't match and Derive falls back. The browser test measures the Derive part: exactly one
+`credentials.get` after signup, and two when setup is abandoned and resumed.
+The recovery rule and signer prompts follow the upgrade flow's counts and
+aren't tallied separately by that test.
+
+### What signup costs
+
+Signup adds no new kind of transaction. After the deploy, the wizard sends the
+same recovery-rule and signer transactions as an upgrade, minus the code
+upgrade, so those rows of
+[the upgrade table](#what-it-costs) apply. We didn't measure the deploy itself
+or the Friendbot funding, so there is no number for them here.
+
+### The signup browser test
+
+[`e2e/signup.spec.ts`](../../e2e/signup.spec.ts) runs three scenarios against
+testnet in Chromium, with a CDP virtual authenticator. All five tests in the
+suite passed together (about 3.8 minutes), with every dual-signed transaction
+checked against the chain.
+
+- **With PRF:** signup, the one-prompt Derive, the rest of setup to "Post-quantum
+  protected", a dual-signed post, then logout, login (no `prf` sent), and
+  another post. The test also checks that the connected account is the one the
+  phrase step showed.
+- **Without PRF:** see the fallback below.
+- **Abandoned:** signup, Derive, then a reload on the phrase step. The silent
+  reconnect after the reload shows a toast saying setup isn't finished, with a
+  Resume button.
+
+That third scenario found a real bug. The layout never rendered a toast's action
+button, so the "Setup unfinished" toast from the upgrade work had no Resume. It
+is fixed. The toast still uses the toaster's default duration, and whether
+that is long enough to click Resume is a follow-up.
+
+Two things this doesn't cover:
+
+- **Real providers.** The virtual authenticator returns PRF at `create()`, which
+  1Password and Google Password Manager did in the
+  [probe](#prf-on-real-providers). Nobody has signed up end to end with
+  1Password, Google Password Manager, iCloud Keychain, or a YubiKey on Firefox
+  yet. That checklist is manual.
+- **Safari.** Safari wants a user click right before a passkey prompt. Derive
+  asks for the passkey before it derives any key, so no ML-DSA key generation
+  sits between the intro click and the `get()` call. Nobody has tried it in
+  Safari. If the hand-off's keys don't match, the fallback's two prompts follow
+  key generation, not a fresh click, and Safari might refuse them. Then the
+  user sees a dismissed-prompt error, and the retry runs two ceremonies from a
+  fresh click.
+
+> [!NOTE]
+> Until recovery ships (phase 5), an upgraded account that loses its passkey is
+> locked out. The recovery phrase is full, immediate control of the account,
+> but the app can't use it yet.
 
 ## Upgrade flow
 
@@ -591,7 +713,41 @@ published hash, as in "One shared deployment" above, and extend it again.
 
 ## Fallback without PRF
 
-_Filled in with signup (phase 4)._
+Not every passkey can do this. If signup's `create()` reports no PRF support and
+returns no output, the account is still created, on the current code, protected
+by the passkey alone. Signup shows an "Account created" toast ("This passkey
+didn't report support for the post-quantum key, so for now the account is
+protected by your passkey alone") and does not open the wizard.
+
+On `/settings` the badge reads "Not post-quantum protected", with this under it
+([`labels.ts`](../../src/lib/components/Settings/labels.ts)):
+
+> Some passkeys can't produce the secret this app derives a post-quantum key
+> from. This account works normally, protected by your passkey alone. You can try
+> setting up post-quantum protection; if this passkey can't, nothing changes.
+
+The setup button stays. "Didn't report support" isn't proof the passkey can't
+do it. In the [probe](#prf-on-real-providers), Google Password Manager produced
+PRF output on a `get()` from a passkey created without asking for PRF at all.
+So the wizard lets the user try. If the passkey really can't, Derive stops
+before any transaction and the account stays exactly as it was. When the
+authenticator returns no PRF output, Derive shows "Passkey not supported". A
+provider that rejects the request outright shows "Passkey prompt dismissed"
+instead, since the browser reports that the same way as a dismissal. The
+browser test checks the first case: after the failed attempt the badge still
+reads "Not post-quantum protected", also after a reload, and no request reached
+the relayer. Either way the badge doesn't change: setup counts as started only
+once Derive succeeds or a step is about to submit a transaction. The copy is
+hidden once setup has started in this browser, and for the account signup just
+handed to the wizard, since signup only does that for a passkey that reported
+PRF. The hand-off is marked by page state on signup's navigation, which names
+the new account, so a bookmarked or replayed `/settings?setup=1` still shows
+the copy.
+
+Two limits to be plain about. This passkey stays P-256 only, and the badge says
+so; saying so is part of the lesson. And the fallback is only exercised with the
+virtual authenticator's `hasPrf: false` setting. We haven't watched 1Password
+without PRF, Bitwarden, or Dashlane take this branch.
 
 ## Costs
 
@@ -738,6 +894,11 @@ What this means for the guestbook:
 
 - **New users** on 1Password or Google Password Manager get PRF output at
   `create()`, so signup can count that as the first of its two derivations.
+  Whether that output equals a later `get()`'s on these providers is
+  unverified: the probe compared two runs of the same call, and only the
+  browser test's virtual authenticator showed `create()` and `get()` agree. If
+  they differ, Derive falls back to two `get()` ceremonies, so the cost is one
+  extra prompt, not a failed setup.
 - **Existing users can't all upgrade.** Whether a passkey made without PRF can
   produce it later depends on the provider: Google's and the security key's
   could, 1Password's couldn't. A 1Password user with an existing guestbook

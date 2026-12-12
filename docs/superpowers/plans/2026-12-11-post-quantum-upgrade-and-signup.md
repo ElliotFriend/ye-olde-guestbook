@@ -585,7 +585,8 @@ batch 1 PRF soft authenticator.
   (trim, lowercase).
 - The flow, from the current `accountStatus.state`:
   1. **Intro** (passkey-only): what will happen, roughly five passkey prompts
-     (four if the code is already current), and that the account address
+     (current code: "Expect about four passkey prompts, or three right after
+     signup."), and that the account address
      doesn't change. Then, verbatim: "After this, signing with your passkey also
      needs a post-quantum key derived from it. If your passkey ever
      stops producing that key, your recovery phrase is the way back in. This
@@ -770,8 +771,9 @@ drives the real app in Chromium with a CDP virtual authenticator that has PRF.
     recovery rule, and signer. No code upgrade on a new account.
   - `enabled` but no `output` (security keys without `hmac-secret-mc`) →
     `goto('/settings?setup=1')` without `firstPrf`; Derive runs two ceremonies.
-  - neither → no wizard. Toast "Account created. This passkey doesn't support
-    the post-quantum key, so the account is protected by your passkey alone."
+  - neither → no wizard. Toast "Account created. This passkey didn't report
+    support for the post-quantum key, so for now the account is protected by
+    your passkey alone."
     and the settings page shows the fallback explanation (below).
   - `createWallet` fails or returns no `rawResponse` → nothing to zero
     (nothing was read); treat a missing `rawResponse` as the no-PRF branch.

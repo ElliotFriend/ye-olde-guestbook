@@ -1,13 +1,18 @@
 import { describe, expect, it } from 'vitest';
 import type { AccountState } from '#lib/stellar/pq/accountState.js';
+import { PrfUnavailableError } from '#lib/stellar/pq/cosigner.js';
+import { UnstablePrfError } from '#lib/stellar/pq/setup.js';
 import {
     LOST_PHRASE_PLAN,
     checkConfirmation,
+    deriveAfterSignup,
     hasInChain,
     matchesRecoveryRule,
     pickConfirmationIndexes,
     planFor,
+    prfFailedAtStart,
     stepFits,
+    withStartedFlag,
 } from './wizard.js';
 
 const PHRASE = Array.from({ length: 24 }, (_, i) => `word${i}`).join(' ');
@@ -217,5 +222,158 @@ describe('hasInChain', () => {
         a.cause = b;
         expect(hasInChain(a, Marker)).toBe(false);
         expect(hasInChain('not an error', Marker)).toBe(false);
+    });
+});
+
+describe('prfFailedAtStart', () => {
+    const upgrade = planFor({ kind: 'passkey-only', code: 'current' });
+    const legacy = planFor({ kind: 'passkey-only', code: 'legacy' });
+
+    it('is true when Derive, as the first step, finds PRF missing or unstable', () => {
+        expect(prfFailedAtStart(upgrade, 0, new PrfUnavailableError())).toBe(true);
+        expect(prfFailedAtStart(legacy, 0, new UnstablePrfError())).toBe(true);
+        const wrapped = new Error('step failed', { cause: new UnstablePrfError() });
+        expect(prfFailedAtStart(upgrade, 0, wrapped)).toBe(true);
+    });
+
+    it('is false for other errors, or when Derive is not the first step', () => {
+        expect(prfFailedAtStart(upgrade, 0, new Error('dismissed'))).toBe(false);
+        expect(prfFailedAtStart(upgrade, 1, new PrfUnavailableError())).toBe(false);
+        expect(
+            prfFailedAtStart(['keep-recovery', 'derive', 'signer'], 1, new UnstablePrfError()),
+        ).toBe(false);
+        expect(prfFailedAtStart(null, 0, new PrfUnavailableError())).toBe(false);
+    });
+});
+
+describe('withStartedFlag', () => {
+    const dismissed = () =>
+        new DOMException('The operation either timed out or was not allowed.', 'NotAllowedError');
+
+    it('leaves no started flag when Derive, at index 0, is dismissed or refused', async () => {
+        const plan = planFor({ kind: 'passkey-only', code: 'current' })!;
+        let marked = 0;
+        await expect(
+            withStartedFlag(
+                plan[0],
+                () => marked++,
+                () => Promise.reject(dismissed()),
+            ),
+        ).rejects.toThrow(DOMException);
+        expect(marked).toBe(0);
+    });
+
+    it('marks setup started once Derive succeeds, before the first submit', async () => {
+        const plan = planFor({ kind: 'passkey-only', code: 'legacy' })!;
+        const events: string[] = [];
+        const mark = () => events.push('mark');
+        await withStartedFlag(plan[0], mark, async () => {
+            events.push('derive');
+            return null;
+        });
+        expect(events).toEqual(['derive', 'mark']);
+        await withStartedFlag(plan[1], mark, async () => {
+            events.push('submit');
+            return null;
+        });
+        expect(events).toEqual(['derive', 'mark', 'mark', 'submit']);
+    });
+
+    it('marks before every submitting step, even one that then fails', async () => {
+        const submitting = [
+            'code',
+            'recovery',
+            'signer',
+            'remove-recovery',
+            'repair-recovery',
+            'keep-recovery',
+        ] as const;
+        for (const step of submitting) {
+            const events: string[] = [];
+            await expect(
+                withStartedFlag(
+                    step,
+                    () => events.push('mark'),
+                    () => {
+                        events.push('submit');
+                        return Promise.reject(new Error('send failed'));
+                    },
+                ),
+            ).rejects.toThrow('send failed');
+            expect(events, step).toEqual(['mark', 'submit']);
+        }
+    });
+
+    it('never marks for a step that only shows or checks a phrase', async () => {
+        let marked = 0;
+        for (const step of ['phrase', 'enter-phrase'] as const) {
+            await withStartedFlag(
+                step,
+                () => marked++,
+                async () => null,
+            );
+        }
+        expect(marked).toBe(0);
+    });
+});
+
+describe('deriveAfterSignup', () => {
+    const output = () => new Uint8Array(32).fill(7);
+    const isZero = (bytes: Uint8Array) => bytes.every((b) => b === 0);
+
+    it("derives with signup's output and zeroes it", async () => {
+        const first = output();
+        const calls: (Uint8Array | undefined)[] = [];
+        const result = await deriveAfterSignup(async (f) => {
+            calls.push(f);
+            return 'key';
+        }, first);
+        expect(result).toBe('key');
+        expect(calls).toEqual([first]);
+        expect(isZero(first)).toBe(true);
+    });
+
+    it("falls back once to the two-ceremony Derive when create() and get() don't match", async () => {
+        const first = output();
+        const calls: (Uint8Array | undefined)[] = [];
+        let zeroedBeforeFallback = false;
+        const result = await deriveAfterSignup(async (f) => {
+            calls.push(f);
+            if (f) throw new UnstablePrfError();
+            zeroedBeforeFallback = isZero(first);
+            return 'key';
+        }, first);
+        expect(result).toBe('key');
+        expect(calls).toEqual([first, undefined]);
+        expect(zeroedBeforeFallback).toBe(true);
+        expect(isZero(first)).toBe(true);
+    });
+
+    it('passes on a mismatch from the fallback itself', async () => {
+        const first = output();
+        let calls = 0;
+        await expect(
+            deriveAfterSignup(async () => {
+                calls += 1;
+                throw new UnstablePrfError();
+            }, first),
+        ).rejects.toBeInstanceOf(UnstablePrfError);
+        expect(calls).toBe(2);
+        expect(isZero(first)).toBe(true);
+    });
+
+    it('does not fall back on other errors', async () => {
+        for (const err of [new PrfUnavailableError(), new Error('dismissed')]) {
+            const first = output();
+            let calls = 0;
+            await expect(
+                deriveAfterSignup(async () => {
+                    calls += 1;
+                    throw err;
+                }, first),
+            ).rejects.toBe(err);
+            expect(calls).toBe(1);
+            expect(isZero(first)).toBe(true);
+        }
     });
 });
