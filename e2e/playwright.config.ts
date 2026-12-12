@@ -1,17 +1,20 @@
 import { fileURLToPath } from 'node:url';
 import { defineConfig, devices } from '@playwright/test';
+import { OUTPUT_DIR } from './output';
 
 const PORT = 5199;
 
-// On failure, Playwright writes an aria snapshot of the page into
-// error-context.md. During setup that snapshot would hold the recovery phrase.
+// Skips the page snapshot Playwright takes after any failure. A failing locator
+// assertion still attaches its own snapshot to error-context.md, which is why
+// OUTPUT_DIR is outside the repo and deleted by global teardown.
 process.env.PLAYWRIGHT_NO_COPY_PROMPT = '1';
 const repoRoot = fileURLToPath(new URL('..', import.meta.url));
 
 export default defineConfig({
     testDir: '.',
     testMatch: '*.spec.ts',
-    outputDir: 'test-results',
+    outputDir: OUTPUT_DIR,
+    globalTeardown: './global-teardown.ts',
     // Each test runs on testnet and waits on the relayer: minutes, not seconds.
     timeout: 15 * 60_000,
     expect: { timeout: 30_000 },
@@ -35,7 +38,8 @@ export default defineConfig({
         command: `pnpm dev --port ${PORT} --strictPort`,
         cwd: repoRoot,
         url: `http://localhost:${PORT}`,
-        reuseExistingServer: true,
+        // Always start a fresh server, so a stale one on this port never runs the test.
+        reuseExistingServer: false,
         timeout: 180_000,
         stdout: 'ignore',
         stderr: 'pipe',

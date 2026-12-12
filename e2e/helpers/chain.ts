@@ -129,7 +129,8 @@ export async function accountAuthIn(hash: string, account: string): Promise<Acco
 /**
  * Run `scratchpad/spike/check-tx.py`, which recomputes the signature payload and
  * verifies the P-256 and ML-DSA signatures offline. Returns null when the
- * script isn't present (it lives in the git-excluded scratchpad).
+ * script isn't present (it lives in the git-excluded scratchpad), unless
+ * `E2E_REQUIRE_CHECK_TX=1`, which makes a missing script an error.
  *
  * The script crashes with `KeyError: 'u32'` while describing the wallet's
  * storage, after it prints the signature lines, so only its "verifies" lines
@@ -138,7 +139,12 @@ export async function accountAuthIn(hash: string, account: string): Promise<Acco
 export async function runCheckTx(
     hash: string,
 ): Promise<{ p256: boolean; mldsa: boolean; output: string } | null> {
-    if (!existsSync(CHECK_TX)) return null;
+    if (!existsSync(CHECK_TX)) {
+        if (process.env.E2E_REQUIRE_CHECK_TX === '1') {
+            throw new Error(`E2E_REQUIRE_CHECK_TX=1, but ${CHECK_TX} is missing`);
+        }
+        return null;
+    }
     // It writes p256.json and mldsa.json into its working directory.
     mkdirSync(CHECK_TX_WORKDIR, { recursive: true });
     let output = '';

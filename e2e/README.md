@@ -24,6 +24,7 @@ returned PRF output (the `prf-at-create` annotation and a log line).
 
 When `scratchpad/spike/check-tx.py` exists (it is git-excluded), the dual
 signing check also runs it and asserts that both signatures verify offline.
+Set `E2E_REQUIRE_CHECK_TX=1` to fail when the script is missing.
 
 ## Running
 
@@ -35,8 +36,9 @@ pnpm test:e2e
 It is opt-in and local only; `pnpm test` doesn't run it. It needs:
 
 - the local `.env`, which `vite dev` loads (the dev guestbook contract and the
-  relayer key). The config starts `pnpm dev` on port 5199, or reuses a server
-  already running there.
+  relayer key). The config always starts its own `pnpm dev` on port 5199, so
+  the port must be free; it never reuses a running server, which could be
+  serving stale code. Each run pays the dev server's startup time.
 - testnet access. Expect several minutes per test.
 
 ## What it touches
@@ -55,3 +57,12 @@ screenshots are off in `playwright.config.ts`. The tests never log phrase words
 or PRF bytes: phrase words are typed with `typeSecret`, which keeps them out of
 Playwright's step log, and the authenticator helpers record only extension
 names, booleans, and lengths.
+
+A failing locator assertion still makes Playwright write an aria snapshot of
+the page to `error-context.md`, and that snapshot can hold the phrase. So
+Playwright's output folder is in the system temp directory
+(`guestbook-e2e-output`), not the repo, and `global-teardown.ts` deletes it
+after every run, pass or fail. Only Playwright's `.last-run.json` (status and
+failed test ids) is written there after teardown. A run killed before teardown
+can leave the folder behind; the next run clears it at start. Read failures
+from the terminal output.
