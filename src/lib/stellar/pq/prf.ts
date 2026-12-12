@@ -1,9 +1,10 @@
 // WebAuthn PRF plumbing. withPrf wraps the passkey ceremony functions handed to
 // the kit: every create asks for the PRF output over PRF_SALT, and a get asks
 // only when the account needs it (some authenticators fail a get that carries
-// prf.eval). User verification is always required. prfOutputFrom pulls the 32-byte result out of an
-// assertion, copies it, and zeroes the original so the response no longer
-// holds the secret. Providers that ignore PRF yield null, never an error.
+// prf.eval). User verification is always required. prfOutputFrom pulls the
+// 32-byte result out of an assertion, copies it, and zeroes the original so the
+// response no longer holds the secret. Providers that ignore PRF yield null,
+// never an error.
 import type { SmartAccountConfig } from 'smart-account-kit';
 import { PRF_SALT } from './derive';
 

@@ -166,6 +166,23 @@ describe('classifyAccount', () => {
     it('unrecognized: a legacy account with a recovery rule', () => {
         expect(reasonOf([rule0(), recovery(1)], ctx.legacyWasmHash)).toMatch(/older account/);
     });
+    it('unrecognized: a legacy account with an ML-DSA signer on rule 0', () => {
+        expect(reasonOf([rule0({ signers: [passkey(), mldsa(1)] })], ctx.legacyWasmHash)).toMatch(
+            /older account/,
+        );
+    });
+    it('unrecognized: recovery key equal to the signing key', () => {
+        expect(reasonOf([rule0({ signers: [passkey(), mldsa(9)] }), recovery(1)])).toBe(
+            'The recovery key is the same as the signing key.',
+        );
+        expect(
+            reasonOf([
+                rule0({ signers: [passkey(), mldsa(9)] }),
+                recovery(1),
+                recovery(2, { signers: [mldsa(8)] }),
+            ]),
+        ).toBe('The recovery key is the same as the signing key.');
+    });
 
     it('needs-repair: ML-DSA on rule 0 with no recovery rule', () => {
         expect(classify([rule0({ signers: [passkey(), mldsa(1)] })])).toEqual({

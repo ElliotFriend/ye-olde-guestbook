@@ -110,7 +110,8 @@ class AccountStatus {
         if (contractId !== this.#contractId || !this.state) return;
         if (!isUnfinished(this.state, isSetupStarted(contractId))) return;
         toaster.warning({
-            title: 'Setup unfinished',
+            // Matches the settings badge for each state.
+            title: this.state.kind === 'needs-repair' ? 'Needs attention' : 'Setup unfinished',
             description: 'Your post-quantum protection is not finished.',
             action: {
                 label: 'Resume',

@@ -23,6 +23,7 @@ export async function runPrfCeremony(
         extensions: { prf: { eval: { first: PRF_SALT } } },
         timeout: 60000,
     };
+    // `as never`: simplewebauthn's JSON option types don't declare the `prf` extension.
     const response = await fns.startAuthentication({ optionsJSON: optionsJSON as never });
     return prfOutputFrom(response);
 }

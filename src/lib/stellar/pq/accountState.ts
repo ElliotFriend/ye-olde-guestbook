@@ -3,6 +3,7 @@
 // safety gate: when in doubt, `unrecognized`.
 // Pure except for the two reads. Takes everything as arguments, imports nothing
 // from `$app/*` or the app's kit wrapper.
+import { equalBytes } from '@noble/post-quantum/utils.js';
 import { xdr, type rpc } from '@stellar/stellar-sdk';
 import type { ContextRule, ContractSigner, SmartAccountKit } from 'smart-account-kit';
 import { hasMlDsaKeyLayout, isGuestbookMlDsaSigner } from './mldsaSigner';
@@ -230,6 +231,9 @@ export function classifyAccount(
         const checked = checkRecoveryRule(rule, ctx);
         if ('reason' in checked) return unrecognized(checked.reason);
         recoveryRules.push({ id: rule.id, keyData: checked.keyData });
+    }
+    if (signingKeyData && recoveryRules.some((r) => equalBytes(r.keyData, signingKeyData))) {
+        return unrecognized('The recovery key is the same as the signing key.');
     }
 
     if (legacy) return { kind: 'passkey-only', code: 'legacy' };
