@@ -2,6 +2,8 @@
 // whether a state fits a step, and the recovery phrase confirmation check.
 import { equalBytes } from '@noble/post-quantum/utils.js';
 import type { AccountState } from '#lib/stellar/pq/accountState.js';
+import { PrfUnavailableError } from '#lib/stellar/pq/cosigner.js';
+import { UnstablePrfError } from '#lib/stellar/pq/setup.js';
 
 export type StepId =
     /** Two PRF ceremonies that must agree; nothing is submitted. */
@@ -108,6 +110,23 @@ export function checkConfirmation(phrase: string, indexes: number[], answers: st
         const answer = answers[i].trim().toLowerCase();
         return answer !== '' && words[index] === answer;
     });
+}
+
+/**
+ * Whether a step error means setup got nowhere: Derive, as the plan's first
+ * step, found the passkey's PRF missing or unstable. Derive submits nothing,
+ * so the account is as it was and the "setup started" flag should go.
+ */
+export function prfFailedAtStart(
+    plan: readonly StepId[] | null,
+    index: number,
+    err: unknown,
+): boolean {
+    return (
+        index === 0 &&
+        plan?.[0] === 'derive' &&
+        (hasInChain(err, PrfUnavailableError) || hasInChain(err, UnstablePrfError))
+    );
 }
 
 /** Whether `err` or anything in its `cause` chain is an instance of `ctor` (cycle-safe). */

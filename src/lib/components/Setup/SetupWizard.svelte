@@ -48,6 +48,7 @@
         LOST_PHRASE_PLAN,
         hasInChain,
         matchesRecoveryRule,
+        prfFailedAtStart,
         planFor,
         stepFits,
         type StepId,
@@ -157,7 +158,7 @@
             case 'passkey-only':
                 return {
                     title: 'Post-quantum protection',
-                    body: `Setup adds a post-quantum key to your account, next to your passkey, and a recovery rule for a phrase you write down. Expect about ${s.code === 'legacy' ? 'five' : 'four'} passkey prompts. Your account address doesn't change.`,
+                    body: `Setup adds a post-quantum key to your account, next to your passkey, and a recovery rule for a phrase you write down. ${s.code === 'legacy' ? 'Expect about five passkey prompts.' : 'Expect about four passkey prompts, or three right after signup.'} Your account address doesn't change.`,
                     warn: true,
                     button: 'Upgrade to post-quantum protection',
                 };
@@ -285,6 +286,11 @@
         // Engine errors never carry a phrase; phrase errors stay in RecoveryPhraseStep.
         console.error('[setup]', err);
         if (hasInChain(err, SetupBusyError)) busy = true;
+        // A passkey without stable PRF changed nothing: drop "Setup unfinished".
+        if (flowContractId && prfFailedAtStart(plan, index, err)) {
+            clearSetupStarted(flowContractId);
+            void accountStatus.refresh();
+        }
         // The kit holds another wallet now: stop, as when the wallet switches between steps.
         if (hasInChain(err, WalletChangedError)) {
             void restartAndRefresh(SWITCHED);

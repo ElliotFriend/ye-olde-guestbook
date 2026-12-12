@@ -60,7 +60,7 @@
                 toaster.info({
                     title: 'Account created',
                     description:
-                        "This passkey doesn't support the post-quantum key, so the account is protected by your passkey alone.",
+                        "This passkey didn't report support for the post-quantum key, so for now the account is protected by your passkey alone.",
                 });
             }
         } catch (err: unknown) {

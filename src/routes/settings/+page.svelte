@@ -1,6 +1,6 @@
 <script lang="ts">
     import { page } from '$app/state';
-    import { goto } from '$app/navigation';
+    import { afterNavigate, goto } from '$app/navigation';
     import { resolve } from '$app/paths';
     import { wallet } from '#lib/state/UserState.svelte.js';
     import { accountStatus, isSetupStarted } from '#lib/state/AccountStatus.svelte.js';
@@ -30,9 +30,15 @@
                 accountState.problem === 'multiple-recovery-rules'),
     );
 
-    // Signup sends a PRF-capable passkey here with `?setup=1`.
-    let setupRequested = $derived(page.url.searchParams.get('setup') === '1');
-    let handledSetupHref: string | null = null;
+    // Signup sends a PRF-capable passkey here with `?setup=1`. Each navigation
+    // that arrives with it bumps this, so a second signup in the same page
+    // session is handled too. Keyed by navigation, not by href: the shallow
+    // goto below leaves `page.url` unchanged.
+    let setupNavigation = $state(0);
+    let handledSetupNavigation = 0;
+    afterNavigate(({ to }) => {
+        if (to?.url.searchParams.get('setup') === '1') setupNavigation += 1;
+    });
     // The account `?setup=1` opened the wizard for, kept after the URL drops it.
     let openedFromSignupFor = $state<string | null>(null);
     let setupArea = $state<HTMLElement>();
@@ -51,8 +57,8 @@
     // for signup's PRF output, so it is zeroed. An effect because it syncs with
     // things outside Svelte: the URL, the scroll position, and pendingSetup.
     $effect(() => {
-        if (!setupRequested || !accountState || page.url.href === handledSetupHref) return;
-        handledSetupHref = page.url.href;
+        if (setupNavigation === handledSetupNavigation || !accountState) return;
+        handledSetupNavigation = setupNavigation;
         if (accountState.kind === 'passkey-only' || accountState.kind === 'recovery-added') {
             openedFromSignupFor = contractId;
             setupArea?.scrollIntoView({ block: 'start' });

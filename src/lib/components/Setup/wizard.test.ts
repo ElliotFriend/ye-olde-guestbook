@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { AccountState } from '#lib/stellar/pq/accountState.js';
+import { PrfUnavailableError } from '#lib/stellar/pq/cosigner.js';
+import { UnstablePrfError } from '#lib/stellar/pq/setup.js';
 import {
     LOST_PHRASE_PLAN,
     checkConfirmation,
@@ -7,6 +9,7 @@ import {
     matchesRecoveryRule,
     pickConfirmationIndexes,
     planFor,
+    prfFailedAtStart,
     stepFits,
 } from './wizard.js';
 
@@ -217,5 +220,26 @@ describe('hasInChain', () => {
         a.cause = b;
         expect(hasInChain(a, Marker)).toBe(false);
         expect(hasInChain('not an error', Marker)).toBe(false);
+    });
+});
+
+describe('prfFailedAtStart', () => {
+    const upgrade = planFor({ kind: 'passkey-only', code: 'current' });
+    const legacy = planFor({ kind: 'passkey-only', code: 'legacy' });
+
+    it('is true when Derive, as the first step, finds PRF missing or unstable', () => {
+        expect(prfFailedAtStart(upgrade, 0, new PrfUnavailableError())).toBe(true);
+        expect(prfFailedAtStart(legacy, 0, new UnstablePrfError())).toBe(true);
+        const wrapped = new Error('step failed', { cause: new UnstablePrfError() });
+        expect(prfFailedAtStart(upgrade, 0, wrapped)).toBe(true);
+    });
+
+    it('is false for other errors, or when Derive is not the first step', () => {
+        expect(prfFailedAtStart(upgrade, 0, new Error('dismissed'))).toBe(false);
+        expect(prfFailedAtStart(upgrade, 1, new PrfUnavailableError())).toBe(false);
+        expect(
+            prfFailedAtStart(['keep-recovery', 'derive', 'signer'], 1, new UnstablePrfError()),
+        ).toBe(false);
+        expect(prfFailedAtStart(null, 0, new PrfUnavailableError())).toBe(false);
     });
 });
