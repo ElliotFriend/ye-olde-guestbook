@@ -318,19 +318,22 @@ The kit catches signing errors and returns `{ success: false, error }`, with
 ours as the `cause`, so `describeSigningError` walks the cause chain to find
 them and show readable copy.
 
-Dual signing has been verified in Node, not yet in a browser: unit tests, and
-a testnet smoke run on 2026-12-11 (see [Costs](#costs)) through the app's kit
+Dual signing is verified in Node and in a browser. In Node: unit tests, and a
+testnet smoke run on 2026-12-11 (see [Costs](#costs)) through the app's kit
 configuration with a software authenticator. In that run a dual-signed write went
 through with two signatures in its auth entry. The same write through a kit
 without the hook failed with `Error(Auth, InvalidAction)`, and with the
 passkey's PRF secret swapped it failed with `MlDsaKeyMismatchError` and
-nothing was submitted.
+nothing was submitted. In a browser: the end-to-end test (see
+[The browser test](#the-browser-test)) runs the app in Chromium with a CDP
+virtual authenticator that supports PRF, upgrades an account, and dual-signs a
+guestbook post and a donation on testnet.
 
 > [!NOTE]
-> Dual signing has only been exercised in Node with a software authenticator,
-> not in a browser. No real passkey provider will sign with both keys until
-> phase 3 adds an ML-DSA signer to real accounts, and browser dual signing
-> arrives with it.
+> Real passkey providers (platform authenticators, password managers, security
+> keys) are still checked by hand, not by the automated tests. The virtual
+> authenticator shows the app's side works; it can't show that a given
+> provider returns a stable PRF output.
 
 The patch has one known limit: `multiSigners` calls `signAuthEntry` once per
 passkey, so with two passkeys on an account the hook would run twice, and the
@@ -389,9 +392,21 @@ verifier, or a policy on rule 0 gives `unrecognized`, and the wizard refuses
 with an explanation instead of guessing.
 
 Two `needs-repair` states exist because a second device acting at the same
-time, or tools outside the app, can leave them behind: an ML-DSA signer on
-rule 0 with no recovery rule, and more than one recovery rule. The wizard
-offers a repair for each. It either adds a recovery rule (after the phrase is
+time, tools outside the app, or a stale RPC read can leave them behind: an
+ML-DSA signer on rule 0 with no recovery rule, and more than one recovery
+rule. The wizard offers a repair for each.
+
+The stale read is the subtle one. The RPC is load balanced, so a read right
+after a transaction can come from a node a few ledgers behind and show the
+account as it was. After "I don't have my phrase" removed the recovery rule, a
+lagging node could still show it, accept the old phrase, and let the ML-DSA
+signer land with no recovery rule, from one device. Setup now guards against
+this with a read floor: every read reports the lowest ledger its simulations
+saw, each landed transaction raises the floor (kept per account in
+`localStorage`, so it survives a reload), and a read below the floor is read
+again, then refused with an error. That closes the gap for one browser. It
+doesn't cover a second browser or device, which has its own floor, so
+`needs-repair` still has a way to happen. It either adds a recovery rule (after the phrase is
 shown and confirmed) or keeps the one whose key matches the phrase and removes
 the rest.
 
@@ -548,6 +563,16 @@ it, because the scope forbids `remove_policy`, though the owner (rule 0) still
 could. Step one can't be repeated on that rule. (An earlier deployment, from
 before the signer check compared membership instead of counts, is superseded
 but still installed on that wallet's rule 1.)
+
+Recovery key signs alone on a wizard-built account: tx
+[`307f6766…`](https://stellar.expert/explorer/testnet/tx/307f676603cb3f8ac2d4859afd7659419d340ac7b7be7c3d4ee6d5a9c1e3daa9).
+That account was set up through the engine (the policy installed inside
+`add_context_rule`, rule 0 holding the passkey and the ML-DSA key). With its
+recovery key alone under the recovery rule, `batch_add_signer` added a
+throwaway ML-DSA signer to rule 0 and `remove_signer`
+([`c2ee97e5…`](https://stellar.expert/explorer/testnet/tx/c2ee97e542227914bc20258932eb8cd6e9a9398092cdfc428bdb83c0feb6fc56))
+took it off again, leaving the account as it was. A guestbook `execute` signed
+the same way was refused by the policy (`#4002`) in simulation.
 
 **Its deployment.** One shared testnet deployment, like the verifier, at
 `CDBC6OXUBOAGYGKDFQD353B45LFC3F4DPIRJWKU33LY7P3VZPHTSL2CI`. Its wasm hash is
