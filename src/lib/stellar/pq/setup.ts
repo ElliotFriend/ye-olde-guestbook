@@ -27,6 +27,8 @@ import type { WebAuthnFns } from './prf';
 type Tx = contract.AssembledTransaction<unknown>;
 
 const POLL_INTERVAL_MS = 5000;
+/** Extra ledgers to wait past expiry, for RPC nodes that lag or disagree. */
+const RPC_LEDGER_MARGIN = 2;
 
 /** Every setup transaction is authorized by rule 0. Mirrors smartAccountClient's RULE_0. */
 const RULE_0: Pick<SignAndSubmitOptions, 'resolveContextRuleIds'> = {
@@ -84,6 +86,17 @@ export class SetupBusyError extends Error {
     }
 }
 
+/**
+ * A submit that may still land: the step, the first ledger in which its signed
+ * auth entry can no longer land, and the fingerprint of the state it started
+ * from. Not secret.
+ */
+export interface PendingSubmit {
+    step: string;
+    expiresAfter: number;
+    from: string;
+}
+
 export interface SetupDeps {
     ctx: AccountContext;
     /** The kit's auth entry lifetime, `SIGNATURE_EXPIRATION_LEDGERS`. */
@@ -93,10 +106,21 @@ export interface SetupDeps {
     /** Runs `fn` holding the account's setup lock; throws `SetupBusyError` if it is held. */
     withLock<T>(fn: () => Promise<T>): Promise<T>;
     sleep(ms: number): Promise<void>;
+    /** The in-flight marker; survives a reload in a browser. */
+    pending: {
+        get(): PendingSubmit | null;
+        set(p: PendingSubmit): void;
+        clear(): void;
+    };
+    /** Called for each read error while polling, which keeps polling. */
+    onPollError?(err: unknown): void;
     /** One PRF ceremony with the account's passkey. The caller zeroes the output. */
     ceremony(): Promise<Uint8Array | null>;
-    /** Signs under rule 0 and submits; throws `SetupTransactionError` on failure. */
-    submit(tx: Tx): Promise<void>;
+    /**
+     * Signs under rule 0 with exactly this signature expiration ledger and
+     * submits; throws `SetupTransactionError` on failure.
+     */
+    submit(tx: Tx, expiration: number): Promise<void>;
     build: {
         upgrade(): Promise<Tx>;
         addRecoveryRule(keyData: Uint8Array): Promise<Tx>;
@@ -149,6 +173,39 @@ export function recoveryRuleArgs(
     ];
 }
 
+function memoryPendingStore(): SetupDeps['pending'] {
+    let marker: PendingSubmit | null = null;
+    return {
+        get: () => marker,
+        set: (p) => {
+            marker = p;
+        },
+        clear: () => {
+            marker = null;
+        },
+    };
+}
+
+function sessionPendingStore(storage: Storage, key: string): SetupDeps['pending'] {
+    return {
+        get() {
+            try {
+                const p = JSON.parse(storage.getItem(key) ?? 'null') as Partial<PendingSubmit>;
+                return p &&
+                    typeof p.step === 'string' &&
+                    typeof p.expiresAfter === 'number' &&
+                    typeof p.from === 'string'
+                    ? { step: p.step, expiresAfter: p.expiresAfter, from: p.from }
+                    : null;
+            } catch {
+                return null;
+            }
+        },
+        set: (p) => storage.setItem(key, JSON.stringify(p)),
+        clear: () => storage.removeItem(key),
+    };
+}
+
 export function createSetupDeps(
     kit: SmartAccountKit,
     ctx: AccountContext,
@@ -157,6 +214,7 @@ export function createSetupDeps(
 ): SetupDeps {
     const lockName = `pq-setup:${ctx.contractId}`;
     const locks = globalThis.navigator?.locks;
+    const storage = globalThis.sessionStorage as Storage | undefined;
     return {
         ctx,
         signatureExpirationLedgers: options.signatureExpirationLedgers,
@@ -174,13 +232,16 @@ export function createSetupDeps(
             ? (fn) => withWebLock(locks, lockName, fn)
             : (fn) => withInProcessLock(lockName, fn),
         sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+        pending: storage
+            ? sessionPendingStore(storage, `pq-setup-pending:${ctx.contractId}`)
+            : memoryPendingStore(),
         async ceremony() {
             const credentialId = kit.credentialId;
             if (!credentialId) throw new Error('No passkey is connected.');
             return runPrfCeremony(fns, credentialId);
         },
-        async submit(tx) {
-            const result = await kit.signAndSubmitAdmin(tx, RULE_0);
+        async submit(tx, expiration) {
+            const result = await kit.signAndSubmitAdmin(tx, { ...RULE_0, expiration });
             if (!result.success) throw new SetupTransactionError(result.error);
         },
         build: {
@@ -275,67 +336,117 @@ const hasRecoveryKey = (s: AccountState, keyData: Uint8Array) =>
     (s.kind === 'recovery-added' || s.kind === 'protected') &&
     equalBytes(s.recoveryKeyData, keyData);
 
-const recoveryRuleIds = (s: AccountState): number[] => {
-    if (s.kind === 'recovery-added' || s.kind === 'protected') return [s.recoveryRuleId];
-    if (s.kind === 'needs-repair' && s.problem === 'multiple-recovery-rules') {
-        return s.recoveryRules.map((r) => r.id);
-    }
-    return [];
-};
+const toHex = (bytes: Uint8Array) =>
+    Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+
+/** A stable string for a state (key_data as hex), to tell whether the account moved. */
+export function stateFingerprint(state: AccountState): string {
+    return JSON.stringify(state, (_key, value: unknown) =>
+        value instanceof Uint8Array ? toHex(value) : value,
+    );
+}
+
+/** True once the ledger is past the marker's expiry plus the RPC margin. */
+const pastExpiry = (marker: PendingSubmit, ledger: number) =>
+    ledger > marker.expiresAfter - 1 + RPC_LEDGER_MARGIN;
 
 /**
- * Submits `tx`; if that throws, polls until the account shows the step landed
- * (returns that state) or the signed auth entry can no longer land (throws).
- * Returns null on a clean submit. A failure before signing (a dismissed
- * prompt, a cosigner refusal) can't land, so it throws at once.
+ * Polls until the account moves off `marker.from` (returns the new state) or
+ * the signed entry can no longer land (returns null). Read errors are
+ * reported and polling goes on: a flaky RPC must not unblock a retry early.
  */
-async function submitGuarded(
-    deps: SetupDeps,
-    tx: Tx,
-    landed: (s: AccountState) => boolean,
-): Promise<AccountState | null> {
-    const expiresAfter = (await deps.latestLedger()) + deps.signatureExpirationLedgers + 1;
-    try {
-        await deps.submit(tx);
-        return null;
-    } catch (err) {
-        const failure = err instanceof SetupTransactionError ? err : new SetupTransactionError(err);
-        if (isPasskeyDismissal(err) || describeSigningError(err)) throw failure;
-        for (;;) {
-            await deps.sleep(POLL_INTERVAL_MS);
-            let ledger: number;
-            let state: AccountState;
-            try {
-                // Ledger first: if it has passed expiresAfter, a later read that
-                // still shows no move means the entry can never land.
-                ledger = await deps.latestLedger();
-                state = await deps.readState();
-            } catch {
-                continue;
-            }
-            if (landed(state)) return state;
-            if (ledger > expiresAfter) throw failure;
+async function waitForMove(deps: SetupDeps, marker: PendingSubmit): Promise<AccountState | null> {
+    for (;;) {
+        await deps.sleep(POLL_INTERVAL_MS);
+        let ledger: number;
+        let state: AccountState;
+        try {
+            // Ledger first: if it is past expiry, a later read that still
+            // shows no move means the entry can never land.
+            ledger = await deps.latestLedger();
+            state = await deps.readState();
+        } catch (err) {
+            deps.onPollError?.(err);
+            continue;
         }
+        if (stateFingerprint(state) !== marker.from) return state;
+        if (pastExpiry(marker, ledger)) return null;
     }
 }
 
-/** Build, submit with the in-flight guard, and return the account's new state. */
+/**
+ * Reads the account at the start of a step. If an earlier page left a submit
+ * that may still land, waits for it instead of letting the step submit again:
+ * a move returns the new state, and an expiry throws so the user retries.
+ */
+async function readSettledState(deps: SetupDeps): Promise<AccountState> {
+    const marker = deps.pending.get();
+    if (!marker) return deps.readState();
+    const ledger = await deps.latestLedger();
+    const state = await deps.readState();
+    if (stateFingerprint(state) !== marker.from || pastExpiry(marker, ledger)) {
+        deps.pending.clear();
+        return state;
+    }
+    const moved = await waitForMove(deps, marker);
+    deps.pending.clear();
+    if (moved) return moved;
+    throw new SetupTransactionError(new Error('An earlier setup transaction did not land.'));
+}
+
+/**
+ * True when the submit failed before anything was signed, so it can't land.
+ * Safe only because the kit's signAndSubmit raises these errors while signing,
+ * before sendAndPoll (smart-account-kit dist/kit/tx-ops.js). Re-check this on
+ * any kit bump or kitPatch change.
+ */
+const failedBeforeSigning = (err: unknown) =>
+    isPasskeyDismissal(err) || describeSigningError(err) !== null;
+
+/**
+ * Builds and submits one step's transaction, then returns the account's new
+ * state. The signed entry expires at a ledger fixed here, recorded in the
+ * pending marker before submitting. If the submit throws, polls until the
+ * account moves (success) or the entry can no longer land (throws).
+ */
 async function run(
     deps: SetupDeps,
+    step: string,
+    from: AccountState,
     build: () => Promise<Tx>,
-    landed: (s: AccountState) => boolean,
 ): Promise<AccountState> {
     const tx = await build();
-    return (await submitGuarded(deps, tx, landed)) ?? (await deps.readState());
+    const expiration = (await deps.latestLedger()) + deps.signatureExpirationLedgers;
+    const marker: PendingSubmit = {
+        step,
+        expiresAfter: expiration + 1,
+        from: stateFingerprint(from),
+    };
+    deps.pending.set(marker);
+    try {
+        await deps.submit(tx, expiration);
+    } catch (err) {
+        const failure = err instanceof SetupTransactionError ? err : new SetupTransactionError(err);
+        if (failedBeforeSigning(err)) {
+            deps.pending.clear();
+            throw failure;
+        }
+        const moved = await waitForMove(deps, marker);
+        deps.pending.clear();
+        if (moved) return moved;
+        throw failure;
+    }
+    deps.pending.clear();
+    return deps.readState();
 }
 
 /** Step: upgrade legacy account code to the current code. */
 export function upgradeCode(deps: SetupDeps): Promise<AccountState> {
     return deps.withLock(async () => {
-        const state = await deps.readState();
+        const state = await readSettledState(deps);
         if (isCurrentCode(state)) return state;
         if (state.kind !== 'passkey-only') throw new UnexpectedAccountStateError(state);
-        return run(deps, () => deps.build.upgrade(), isCurrentCode);
+        return run(deps, 'upgradeCode', state, () => deps.build.upgrade());
     });
 }
 
@@ -345,7 +456,7 @@ export function addRecoveryRule(
     recoveryKeyData: Uint8Array,
 ): Promise<AccountState> {
     return deps.withLock(async () => {
-        const state = await deps.readState();
+        const state = await readSettledState(deps);
         if (state.kind === 'recovery-added' || state.kind === 'protected') {
             if (hasRecoveryKey(state, recoveryKeyData)) return state;
             throw new RecoveryRuleMismatchError();
@@ -353,10 +464,8 @@ export function addRecoveryRule(
         if (state.kind !== 'passkey-only' || state.code !== 'current') {
             throw new UnexpectedAccountStateError(state);
         }
-        return run(
-            deps,
-            () => deps.build.addRecoveryRule(recoveryKeyData),
-            (s) => s.kind !== 'passkey-only',
+        return run(deps, 'addRecoveryRule', state, () =>
+            deps.build.addRecoveryRule(recoveryKeyData),
         );
     });
 }
@@ -379,18 +488,14 @@ export function addSigningKey(
         return s;
     };
     return deps.withLock(async () => {
-        const state = await deps.readState();
+        const state = await readSettledState(deps);
         if (state.kind === 'protected') return verify(state);
         if (state.kind !== 'recovery-added') throw new UnexpectedAccountStateError(state);
         if (!equalBytes(state.recoveryKeyData, confirmedRecoveryKeyData)) {
             throw new RecoveryRuleMismatchError();
         }
         return verify(
-            await run(
-                deps,
-                () => deps.build.addSigningKey(signingKeyData),
-                (s) => s.kind !== 'recovery-added',
-            ),
+            await run(deps, 'addSigningKey', state, () => deps.build.addSigningKey(signingKeyData)),
         );
     });
 }
@@ -398,16 +503,12 @@ export function addSigningKey(
 /** Step: remove the recovery rule of a `recovery-added` account (a lost phrase). */
 export function removeRecoveryRule(deps: SetupDeps, ruleId: number): Promise<AccountState> {
     return deps.withLock(async () => {
-        const state = await deps.readState();
+        const state = await readSettledState(deps);
         if (state.kind === 'passkey-only' && state.code === 'current') return state;
         if (state.kind !== 'recovery-added' || state.recoveryRuleId !== ruleId) {
             throw new UnexpectedAccountStateError(state);
         }
-        return run(
-            deps,
-            () => deps.build.removeRule(ruleId),
-            (s) => !recoveryRuleIds(s).includes(ruleId),
-        );
+        return run(deps, 'removeRecoveryRule', state, () => deps.build.removeRule(ruleId));
     });
 }
 
@@ -417,7 +518,7 @@ export function repairAddRecoveryRule(
     recoveryKeyData: Uint8Array,
 ): Promise<AccountState> {
     return deps.withLock(async () => {
-        const state = await deps.readState();
+        const state = await readSettledState(deps);
         if (state.kind === 'protected') {
             if (hasRecoveryKey(state, recoveryKeyData)) return state;
             throw new RecoveryRuleMismatchError();
@@ -425,10 +526,8 @@ export function repairAddRecoveryRule(
         if (state.kind !== 'needs-repair' || state.problem !== 'signer-without-recovery') {
             throw new UnexpectedAccountStateError(state);
         }
-        const next = await run(
-            deps,
-            () => deps.build.addRecoveryRule(recoveryKeyData),
-            (s) => !(s.kind === 'needs-repair' && s.problem === 'signer-without-recovery'),
+        const next = await run(deps, 'repairAddRecoveryRule', state, () =>
+            deps.build.addRecoveryRule(recoveryKeyData),
         );
         if (next.kind !== 'protected' || !hasRecoveryKey(next, recoveryKeyData)) {
             throw new SetupVerificationError(
@@ -445,7 +544,7 @@ export function repairKeepRecoveryRule(
     confirmedRecoveryKeyData: Uint8Array,
 ): Promise<AccountState> {
     return deps.withLock(async () => {
-        const state = await deps.readState();
+        const state = await readSettledState(deps);
         if (state.kind === 'recovery-added' || state.kind === 'protected') {
             if (hasRecoveryKey(state, confirmedRecoveryKeyData)) return state;
             throw new RecoveryRuleMismatchError();
@@ -461,10 +560,8 @@ export function repairKeepRecoveryRule(
         let current: AccountState = state;
         for (const rule of state.recoveryRules) {
             if (rule.id === keep.id) continue;
-            current = await run(
-                deps,
-                () => deps.build.removeRule(rule.id),
-                (s) => !recoveryRuleIds(s).includes(rule.id),
+            current = await run(deps, 'repairKeepRecoveryRule', current, () =>
+                deps.build.removeRule(rule.id),
             );
         }
         if (!hasRecoveryKey(current, confirmedRecoveryKeyData)) {
@@ -532,7 +629,7 @@ export function describeSetupError(err: unknown): { title: string; description: 
                 title: 'Account not ready for this step',
                 description:
                     current.state.kind === 'unrecognized'
-                        ? `${current.state.reason} Setup only changes accounts it recognizes, so nothing was submitted.`
+                        ? `Setup only changes accounts it recognizes, so nothing was submitted. What it found: ${current.state.reason.replace(/\.?$/, '.')}`
                         : "This account isn't in the state this step starts from, so nothing was submitted. Reload the page to see where setup stands.",
             };
         }
@@ -540,7 +637,7 @@ export function describeSetupError(err: unknown): { title: string; description: 
             return {
                 title: "Setup didn't check out",
                 description:
-                    "The transaction went through, but reading the account back didn't show the expected key. Don't rely on post-quantum protection until the settings page shows it.",
+                    "Reading the account back didn't show the expected keys, so setup stopped here. Reload this page to see where your account stands.",
             };
         }
         if (current instanceof SetupTransactionError) transactionFailed = true;

@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { xdr, type contract } from '@stellar/stellar-sdk';
 import type { AccountContext, AccountState } from './accountState';
 import { RECOVERY_RULE_NAME } from './accountState';
-import { PrfUnavailableError } from './cosigner';
+import { MlDsaKeyMismatchError, PrfUnavailableError } from './cosigner';
 import { InvalidRecoveryPhraseError, deriveSigningSeed, generateRecoveryPhrase } from './derive';
 import { MlDsaSigner } from './mldsaSigner';
 import {
@@ -23,7 +23,9 @@ import {
     repairKeepRecoveryRule,
     upgradeCode,
     withInProcessLock,
+    stateFingerprint,
     withWebLock,
+    type PendingSubmit,
     type SetupDeps,
 } from './setup';
 
@@ -69,8 +71,11 @@ function fakeDeps(
     let state = initial;
     let nextRuleId = 1;
     let ledger = 1000;
-    let pending: { tx: Tx; pollsLeft: number } | null = null;
+    let inFlight: { tx: Tx; pollsLeft: number } | null = null;
+    let marker: PendingSubmit | null = null;
     const submitted: Tx[] = [];
+    const expirations: number[] = [];
+    const pollErrors: unknown[] = [];
     const modes: SubmitMode[] = [];
     const ceremonies = [...(opts.ceremonies ?? [])];
     const sleeps: number[] = [];
@@ -143,9 +148,9 @@ function fakeDeps(
         ctx,
         signatureExpirationLedgers: EXPIRY,
         async readState() {
-            if (pending && --pending.pollsLeft <= 0) {
-                apply(pending.tx);
-                pending = null;
+            if (inFlight && --inFlight.pollsLeft <= 0) {
+                apply(inFlight.tx);
+                inFlight = null;
             }
             return state;
         },
@@ -162,9 +167,20 @@ function fakeDeps(
             if (next === undefined) throw new Error('unexpected ceremony');
             return next;
         },
-        async submit(raw) {
+        pending: {
+            get: () => marker,
+            set: (p) => {
+                marker = p;
+            },
+            clear: () => {
+                marker = null;
+            },
+        },
+        onPollError: (err) => pollErrors.push(err),
+        async submit(raw, expiration) {
             const tx = raw as unknown as Tx;
             submitted.push(tx);
+            expirations.push(expiration);
             const mode = modes.shift() ?? { kind: 'ok' };
             switch (mode.kind) {
                 case 'ok':
@@ -176,7 +192,7 @@ function fakeDeps(
                     apply(tx);
                     throw new SetupTransactionError(new Error('relayer timeout'));
                 case 'land-after-polls':
-                    pending = { tx, pollsLeft: mode.polls };
+                    inFlight = { tx, pollsLeft: mode.polls };
                     throw new SetupTransactionError(new Error('relayer timeout'));
                 case 'block':
                     await mode.release;
@@ -197,8 +213,17 @@ function fakeDeps(
         deps,
         submitted,
         sleeps,
+        expirations,
+        pollErrors,
         get state() {
             return state;
+        },
+        get marker() {
+            return marker;
+        },
+        /** A transaction an earlier page submitted, landing on the n-th state read. */
+        landAfterPolls(tx: Tx, polls: number) {
+            inFlight = { tx, pollsLeft: polls };
         },
         setLedger(n: number) {
             ledger = n;
@@ -429,9 +454,11 @@ describe('in-flight guard', () => {
         const err = await upgradeCode(g.deps).catch((e: unknown) => e);
         expect(err).toBeInstanceOf(SetupTransactionError);
         expect(g.submitted).toHaveLength(1);
-        // Polled until the ledger passed 1000 + 60 + 1.
-        expect(g.sleeps).toHaveLength(EXPIRY + 2);
+        // The entry expires at ledger 1000 + 60; polled until the ledger passed it plus a 2-ledger margin.
+        expect(g.expirations).toEqual([1000 + EXPIRY]);
+        expect(g.sleeps).toHaveLength(EXPIRY + 3);
         expect(g.state).toEqual(legacy);
+        expect(g.marker).toBeNull();
     });
 
     it('does not poll when the passkey prompt was dismissed', async () => {
@@ -442,6 +469,102 @@ describe('in-flight guard', () => {
         };
         await expect(upgradeCode(f.deps)).rejects.toBeInstanceOf(SetupTransactionError);
         expect(f.sleeps).toEqual([]);
+        expect(f.marker).toBeNull();
+    });
+
+    it('does not poll when the cosigner refused before signing', async () => {
+        for (const refusal of [new PrfUnavailableError(), new MlDsaKeyMismatchError()]) {
+            const f = fakeDeps(legacy);
+            const kitError = Object.assign(new Error('Signing failed'), { cause: refusal });
+            f.deps.submit = async () => {
+                throw new SetupTransactionError(kitError);
+            };
+            await expect(upgradeCode(f.deps)).rejects.toBeInstanceOf(SetupTransactionError);
+            expect(f.sleeps).toEqual([]);
+            expect(f.marker).toBeNull();
+        }
+    });
+
+    it('keeps polling through read errors and reports each one', async () => {
+        const f = fakeDeps(current);
+        f.nextSubmit({ kind: 'land-after-polls', polls: 1 });
+        const read = f.deps.readState;
+        let failures = 0;
+        f.deps.readState = async () => {
+            // Fail the second and third reads: the first two polls.
+            failures++;
+            if (failures === 2 || failures === 3) throw new Error('network down');
+            return read();
+        };
+        await expect(addRecoveryRule(f.deps, key(9))).resolves.toEqual(recoveryAdded(key(9)));
+        expect(f.pollErrors).toHaveLength(2);
+        expect(f.sleeps).toHaveLength(3);
+        expect(f.submitted).toHaveLength(1);
+    });
+
+    it('a pending marker from a previous page blocks a resubmit until expiry', async () => {
+        const f = fakeDeps(current);
+        f.deps.pending.set({
+            step: 'addRecoveryRule',
+            expiresAfter: 1000 + EXPIRY + 1,
+            from: stateFingerprint(current),
+        });
+        const err = await addRecoveryRule(f.deps, key(9)).catch((e: unknown) => e);
+        expect(err).toBeInstanceOf(SetupTransactionError);
+        expect(f.submitted).toEqual([]);
+        expect(f.sleeps).toHaveLength(EXPIRY + 3);
+        expect(f.marker).toBeNull();
+        // Once it can no longer land, a retry submits.
+        await expect(addRecoveryRule(f.deps, key(9))).resolves.toEqual(recoveryAdded(key(9)));
+        expect(f.submitted).toHaveLength(1);
+    });
+
+    it('a pending marker is cleared when the state moved', async () => {
+        const f = fakeDeps(current);
+        f.deps.pending.set({
+            step: 'addRecoveryRule',
+            expiresAfter: 1000 + EXPIRY + 1,
+            from: stateFingerprint(current),
+        });
+        f.landAfterPolls(
+            {
+                op: 'addRecoveryRule',
+                keyData: key(9),
+                args: recoveryRuleArgs(ctx, key(9)),
+            },
+            3,
+        );
+        await expect(addRecoveryRule(f.deps, key(9))).resolves.toEqual(recoveryAdded(key(9)));
+        expect(f.submitted).toEqual([]);
+        expect(f.marker).toBeNull();
+
+        // Already moved by the time the page loaded: no polling at all.
+        const g = fakeDeps(recoveryAdded(key(9)));
+        g.deps.pending.set({
+            step: 'addRecoveryRule',
+            expiresAfter: 1000 + EXPIRY + 1,
+            from: stateFingerprint(current),
+        });
+        await expect(addRecoveryRule(g.deps, key(9))).resolves.toEqual(recoveryAdded(key(9)));
+        expect(g.sleeps).toEqual([]);
+        expect(g.marker).toBeNull();
+    });
+
+    it('sets the marker before submitting and clears it after', async () => {
+        const f = fakeDeps(legacy);
+        let seen: PendingSubmit | null = null;
+        const submit = f.deps.submit;
+        f.deps.submit = async (tx, expiration) => {
+            seen = f.deps.pending.get();
+            return submit(tx, expiration);
+        };
+        await upgradeCode(f.deps);
+        expect(seen).toEqual({
+            step: 'upgradeCode',
+            expiresAfter: 1000 + EXPIRY + 1,
+            from: stateFingerprint(legacy),
+        });
+        expect(f.marker).toBeNull();
     });
 });
 
@@ -600,5 +723,19 @@ describe('describeSetupError', () => {
             expect(describeSetupError(err)).not.toBeNull();
         }
         expect(describeSetupError(new Error('other'))).toBeNull();
+    });
+
+    it('keeps the verification and unrecognized copy neutral', () => {
+        expect(describeSetupError(new SetupVerificationError('x'))?.description).toBe(
+            "Reading the account back didn't show the expected keys, so setup stopped here. Reload this page to see where your account stands.",
+        );
+        for (const reason of ['Rule 0 has a policy.', 'Rule 0 has a policy']) {
+            const copy = describeSetupError(
+                new UnexpectedAccountStateError({ kind: 'unrecognized', reason }),
+            )?.description;
+            expect(copy).toBe(
+                'Setup only changes accounts it recognizes, so nothing was submitted. What it found: Rule 0 has a policy.',
+            );
+        }
     });
 });
