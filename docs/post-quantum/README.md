@@ -330,7 +330,140 @@ _Filled in with signup (phase 4)._
 
 ## Upgrade flow
 
-_Filled in with the upgrade flow (phase 3)._
+An existing account is a passkey-only smart account, usually on the legacy
+account code. The wizard at `/settings`
+([`SetupWizard.svelte`](../../src/lib/components/Setup/SetupWizard.svelte))
+walks it to the protected state: a recovery rule, then an ML-DSA signer on rule 0. The engine is [`setup.ts`](../../src/lib/stellar/pq/setup.ts); the wizard only
+decides which step to show next. Every step re-reads the account first, so the
+wizard can be opened from any state, in any tab, after any interruption.
+
+### The order, and why
+
+1. **Derive the ML-DSA key.** Two passkey prompts, because the key comes from the
+   PRF output and the engine checks that the passkey gives the same output
+   twice. If it doesn't (a provider bug, or a passkey made without PRF), setup
+   stops here. Nothing has been submitted, and the account stays as it was.
+2. **Upgrade the account code** (legacy accounts only), signed by the passkey.
+3. **Show the recovery phrase,** then ask for three of its words back.
+4. **Add the recovery rule,** with the scope policy installed in the same
+   `add_context_rule` call, so there is never an unrestricted recovery rule.
+5. **Add the ML-DSA signer to rule 0,** after checking the phrase's key against
+   the recovery rule on chain.
+
+The recovery rule goes first on purpose. Once rule 0 needs two keys, a passkey
+that loses PRF (or a lost ML-DSA seed) locks the account, and the recovery rule
+is the way back in. So the account is never left needing both keys without a
+recovery path to fall back on. The phrase is full, immediate control of the
+account, and the wizard says so before it shows the words.
+
+Each step has its own button because Safari wants a user click right before each
+WebAuthn call, so the steps can't chain. A legacy account sees about five
+prompts, a current-code account four, and a resume three. Every transaction is
+signed under rule 0 explicitly (`RULE_0`), never through the kit's resolver.
+
+### Checking the rules before touching anything
+
+[`classifyAccount`](../../src/lib/stellar/pq/accountState.ts) turns the account's
+rules into one of five states: `passkey-only`, `recovery-added`, `protected`,
+`needs-repair`, or `unrecognized`. It only recognizes shapes the guestbook
+itself creates. A second passkey, a recovery rule with the wrong policy or
+verifier, or a policy on rule 0 gives `unrecognized`, and the wizard refuses
+with an explanation instead of guessing.
+
+Two `needs-repair` states exist because two interrupted flows can leave them
+behind: an ML-DSA signer on rule 0 with no recovery rule, and more than one
+recovery rule (two tabs, a double submit). The wizard offers a repair for each.
+It either adds a recovery rule (after the phrase is shown and confirmed) or
+keeps the one whose key matches the phrase and removes the rest.
+
+### Resume, and the phrase check
+
+If the tab closes after the recovery rule lands, the state reads as
+`recovery-added` and the settings page shows "Setup unfinished". The phrase was
+never stored (secrets stay in component state, on screen, and nowhere else), so
+resuming asks for it again. The wizard derives its key and compares
+`sha256(pk)` with the recovery rule's `key_data` before it adds the ML-DSA
+signer. A typo is caught before any transaction.
+
+"I don't have my phrase" removes that recovery rule and starts the phrase step
+over with a new one. Removing it is safe because rule 0 doesn't need ML-DSA yet.
+
+### Double submits
+
+Three things keep a step from landing twice:
+
+- **A Web Lock per account** serializes setup across tabs. A second tab gets a
+  "busy" answer instead of queueing.
+- **An in-flight guard.** A signed auth entry stays valid for 60 ledgers
+  (`signatureExpirationLedgers`). After a failed submit, the engine polls until
+  the step has landed or the signature has expired, then lets a retry through.
+  It records the expiry in `sessionStorage` so a reload can't skip the wait.
+- **Re-read, then skip.** Each step reads the rules first and returns early if
+  its work is already done.
+
+### Rough edge: `get_context_rules_count` is the live count
+
+Setup scans an account's rules by ID. The kit's `rules.count()` docstring calls
+the value a monotonic counter, not the number of active rules. On chain it is
+the other way around: `get_context_rules_count` is the number of _live_ rules.
+After removing rule 1 from a two-rule account the count drops to 1, and the next
+rule added gets ID 2. Scanning `0..count-1` then misses it, and our testnet smoke
+run classified such an account as `passkey-only` until we fixed it. Fix:
+[`readAllRules`](../../src/lib/stellar/pq/accountState.ts) walks IDs until it has
+found `count` rules, and gives up after 64 consecutive gaps. If you list rules by
+ID range in your own app, do the same.
+
+### PRF on `get()`, only when needed
+
+Phase 2 sent `prf.eval` on every `create()` and `get()`. The spike's YubiKey
+probe saw `NotAllowedError` on Firefox, which could have locked those users out
+of logging in. Now `get()` asks for PRF only when rule 0 holds an ML-DSA signer
+(the app reads it through the `requestPrfOnGet` hook in
+[`prf.ts`](../../src/lib/stellar/pq/prf.ts)); setup ceremonies always ask. A
+passkey-only account never sends PRF at login. If the rule read fails, we ask
+anyway, so signing keeps working. Whether the YubiKey on Firefox now logs in is
+still untested.
+
+### What it costs
+
+Measured on testnet on 2026-12-11 (software authenticator, so close to real
+provider payloads but not byte for byte). The full table with hashes is in
+`scratchpad/spike/NOTES.md`, which is git-excluded; these are the figures that
+matter.
+
+| Step                                   | Instructions | Envelope | Fee (XLM) |
+| -------------------------------------- | ------------ | -------- | --------- |
+| Upgrade code (passkey)                 | 5.79M        | 1,688 B  | 0.051     |
+| Add recovery rule (first on a wallet)  | 7.46M        | 2,708 B  | 0.031     |
+| Add ML-DSA signer to rule 0            | 7.16M        | 2,056 B  | 0.0128    |
+| Guestbook post, both keys              | 9.29M        | 7,416 B  | 0.0314    |
+| Dual-signed repair (add recovery rule) | 11.01M       | 8,176 B  | 0.0311    |
+
+The first rule ever added to a wallet is the expensive one (new storage, 0.081
+XLM in one run, about 0.03 afterwards). The same caveat as the main table
+applies: fees move with storage, so compare instructions and bytes.
+
+### The browser test
+
+Unit tests and a Node smoke run missed a `Buffer` bug that only showed up in a
+browser, so [`e2e/upgrade.spec.ts`](../../e2e/upgrade.spec.ts) drives the real
+app in Chromium. A CDP virtual authenticator with PRF stands in for the passkey.
+One test signs up, upgrades, posts, donates, logs out and in, and posts again.
+Another abandons setup at the signer step, reloads, and resumes with the phrase.
+For each transaction it reads the auth entry from testnet RPC and asserts two
+`External` signers (the WebAuthn and ML-DSA verifiers) under rule 0, and that
+login `get()` calls sent no `prf`.
+
+It proves the code works in a browser; it does not prove every real passkey
+provider does. That checklist (Google Password Manager, a security key,
+1Password, YubiKey on Firefox) is still manual.
+
+> [!CAUTION]
+> A failed Playwright assertion writes an aria snapshot of the page, and during
+> setup that page shows the recovery phrase. We hit this in review. Output now
+> goes to a temp folder that global teardown deletes
+> ([`e2e/output.ts`](../../e2e/output.ts)), and phrase words are typed with a
+> helper that keeps them out of step titles. Run the test only against a throwaway account.
 
 ## Recovery (one strategy)
 

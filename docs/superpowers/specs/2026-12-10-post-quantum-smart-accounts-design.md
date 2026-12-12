@@ -535,6 +535,24 @@ If the existing passkey gives no PRF output, the user stays P-256-only and
 labeled. Whether passkeys created without the PRF extension still return PRF
 output on `get()` is an open question for the spike.
 
+**Decisions changed in phase 3 (2026-12-11):**
+
+- PRF is requested on `get()` only when rule 0 holds an ML-DSA signer, and by
+  the setup ceremonies. Login on a passkey-only account sends no `prf`.
+- Rules are read by ID, scanning until `count` rules are found (and rescanning
+  as needed), not through `kit.rules.list()`. On chain,
+  `get_context_rules_count` is the live rule count, not the next ID, so the
+  kit's docstring is wrong.
+- Setup takes a per-account Web Lock, runs an in-flight guard that waits out
+  signature expiry (60 ledgers), and keeps a localStorage marker for the
+  "Setup unfinished" badge.
+- Two `needs-repair` states exist (signer without a recovery rule, and multiple
+  recovery rules), each with a repair.
+- Resume asks for the phrase again and checks it against the recovery rule's
+  `key_data`. "I don't have my phrase" removes that rule and starts over.
+- The browser test uses a CDP virtual authenticator, so real-provider dual
+  signing is still a manual checklist.
+
 ### Recovery flow
 
 1. The user enters the account address and the recovery phrase.
