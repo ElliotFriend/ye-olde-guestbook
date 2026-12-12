@@ -9,9 +9,13 @@
     import CircleDollarSign from '@lucide/svelte/icons/circle-dollar-sign';
     import LogOut from '@lucide/svelte/icons/log-out';
     import LoaderCircle from '@lucide/svelte/icons/loader-circle';
+    import ShieldCheck from '@lucide/svelte/icons/shield-check';
 
     import { toaster } from '#lib/toaster.js';
     import { wallet } from '#lib/state/UserState.svelte.js';
+    import { accountStatus, isSetupStarted } from '#lib/state/AccountStatus.svelte.js';
+    import ProtectionBadge from '#lib/components/Settings/ProtectionBadge.svelte';
+    import { resolve } from '$app/paths';
     import { seContractLink } from '#lib/stellar/stellarExpert.js';
     import { account, getNativeBalance } from '#lib/stellar/smartAccountClient.js';
     import { PUBLIC_NATIVE_TOKEN_CONTRACT } from '$app/env/public';
@@ -177,6 +181,16 @@
                         <span>View Wallet</span>
                     </a>
                     <DonateButton {getBalance} />
+                    <a href={resolve('/settings')} class="btn preset-tonal-surface">
+                        <span><ShieldCheck /></span>
+                        <span>Security settings</span>
+                        {#if accountStatus.state}
+                            <ProtectionBadge
+                                state={accountStatus.state}
+                                setupStarted={isSetupStarted(wallet.contractAddress!)}
+                            />
+                        {/if}
+                    </a>
                     <button class="btn preset-tonal-error w-full" onclick={logout}>
                         <span><LogOut /></span><span>Logout</span>
                     </button>

@@ -23,6 +23,7 @@ import { withPrf } from '#lib/stellar/pq/prf.js';
 import { isGuestbookMlDsaSigner } from '#lib/stellar/pq/mldsaSigner.js';
 import { createMlDsaCosigner } from '#lib/stellar/pq/cosigner.js';
 import { assertKitPatched } from '#lib/stellar/pq/kitPatched.js';
+import type { AccountContext } from '#lib/stellar/pq/accountState.js';
 
 export { describeSigningError } from '#lib/stellar/pq/errors.js';
 
@@ -33,6 +34,7 @@ import {
     PUBLIC_LEGACY_ACCOUNT_WASM_HASH,
     PUBLIC_MLDSA_VERIFIER_ADDRESS,
     PUBLIC_WEBAUTHN_VERIFIER_ADDRESS,
+    PUBLIC_RECOVERY_SCOPE_POLICY_ADDRESS,
     PUBLIC_NATIVE_TOKEN_CONTRACT,
 } from '$app/env/public';
 
@@ -196,3 +198,15 @@ export function describeConnectionError(
 }
 
 export { isPasskeyDismissal as userDismissedPasskey } from '#lib/stellar/pq/errors.js';
+
+/** The addresses and code hashes that `classifyAccount` checks an account against. */
+export function accountContext(contractId: string): AccountContext {
+    return {
+        contractId,
+        mldsaVerifier: PUBLIC_MLDSA_VERIFIER_ADDRESS,
+        webauthnVerifier: PUBLIC_WEBAUTHN_VERIFIER_ADDRESS,
+        scopePolicy: PUBLIC_RECOVERY_SCOPE_POLICY_ADDRESS,
+        currentWasmHash: PUBLIC_ACCOUNT_WASM_HASH,
+        legacyWasmHash: PUBLIC_LEGACY_ACCOUNT_WASM_HASH,
+    };
+}
