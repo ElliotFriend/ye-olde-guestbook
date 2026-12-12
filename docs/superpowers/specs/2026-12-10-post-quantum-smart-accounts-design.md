@@ -519,6 +519,16 @@ When the kit supports two-signer birth, steps 2 and 3 fold into the constructor
 (rule 0 holding both signers). The recovery rule still needs its own
 transaction.
 
+**Decisions changed in phase 4 (2026-12-11):**
+
+- Signup has three branches, not two: PRF output at `create()`, PRF enabled
+  with no output (Derive runs both ceremonies), and neither (the fallback).
+- The `create()` output is held in memory only (`pendingSetup.ts`), zeroed
+  after 120 s, on replace, for another account, and on disconnect. The wizard
+  takes it on the intro click, so Derive costs one prompt.
+- The no-PRF fallback still offers the setup button. Derive fails before any
+  transaction if the passkey can't produce PRF.
+
 ### Upgrade for existing users
 
 1. Log in with the passkey (kit, `1b5f4534…` accepted).
