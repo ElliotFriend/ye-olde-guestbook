@@ -75,8 +75,8 @@
             </p>
         {/if}
 
-        {#if state.kind === 'passkey-only' || state.kind === 'recovery-added'}
-            <!-- Task 7: the setup wizard goes here (start for passkey-only, resume for recovery-added). -->
+        {#if state.kind === 'passkey-only' || state.kind === 'recovery-added' || state.kind === 'needs-repair'}
+            <!-- Task 7: the setup wizard goes here (start for passkey-only, resume for recovery-added, repair for needs-repair). -->
             <section data-testid="setup-action-area"></section>
         {/if}
     {/if}

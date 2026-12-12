@@ -29,24 +29,16 @@ export function markSetupStarted(contractId: string): void {
     try {
         storage()?.setItem(setupStartedKey(contractId), '1');
     } catch {
-        // Storage blocked or full: the flag only improves a label.
+        // Quota exceeded: the flag only improves a label.
     }
 }
 
 export function clearSetupStarted(contractId: string): void {
-    try {
-        storage()?.removeItem(setupStartedKey(contractId));
-    } catch {
-        // See markSetupStarted.
-    }
+    storage()?.removeItem(setupStartedKey(contractId));
 }
 
 export function isSetupStarted(contractId: string): boolean {
-    try {
-        return storage()?.getItem(setupStartedKey(contractId)) != null;
-    } catch {
-        return false;
-    }
+    return storage()?.getItem(setupStartedKey(contractId)) != null;
 }
 
 class AccountStatus {
@@ -64,15 +56,19 @@ class AccountStatus {
     constructor() {
         account.events.on('walletConnected', ({ contractId }) => {
             this.#contractId = contractId;
-            void this.refresh().then(() => this.#maybeToast(contractId));
+            void this.refresh().then((applied) => applied && this.#maybeToast(contractId));
         });
         account.events.on('walletDisconnected', () => this.#reset());
     }
 
-    /** Reads the account's rules and code hash, and classifies them. */
-    async refresh(): Promise<void> {
+    /**
+     * Reads the account's rules and code hash, and classifies them. Resolves
+     * true when this call's result was applied, false when it was overtaken or
+     * there is no wallet.
+     */
+    async refresh(): Promise<boolean> {
         const contractId = this.#contractId;
-        if (!contractId) return;
+        if (!contractId) return false;
         const generation = ++this.#generation;
         this.loading = true;
         this.error = null;
@@ -81,17 +77,19 @@ class AccountStatus {
                 readAllRules(account),
                 readAccountWasmHash(rpc, contractId),
             ]);
-            if (generation !== this.#generation) return;
+            if (generation !== this.#generation) return false;
             this.rules = rules;
             this.wasmHash = wasmHash;
             this.state = classifyAccount(rules, wasmHash, accountContext(contractId));
+            return true;
         } catch (err: unknown) {
-            if (generation !== this.#generation) return;
+            if (generation !== this.#generation) return false;
             console.error('[account-status]', err);
             this.state = null;
             this.rules = [];
             this.wasmHash = null;
             this.error = err;
+            return true;
         } finally {
             if (generation === this.#generation) this.loading = false;
         }
