@@ -117,7 +117,7 @@
 </script>
 
 <Popover>
-    <Popover.Trigger class="btn hover:preset-tonal-primary">
+    <Popover.Trigger class="btn hover:preset-tonal-primary" aria-label="Account menu">
         <span><Settings /></span>
         <span><ChevronDown size="18" /></span>
     </Popover.Trigger>
