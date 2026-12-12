@@ -230,6 +230,8 @@ function storagePendingStore(storage: Storage, key: string): SetupDeps['pending'
         set(p) {
             try {
                 storage.setItem(key, JSON.stringify(p));
+                // A marker kept in memory earlier must not shadow this newer one.
+                fallback.clear();
             } catch {
                 fallback.set(p);
             }
@@ -280,6 +282,8 @@ export function createSetupDeps(
                 readAllRules(kit),
                 readAccountWasmHash(kit.rpc, ctx.contractId),
             ]);
+            // A switch during the read means the rules may be another account's.
+            sameWallet();
             return classifyAccount(rules, wasmHash, ctx);
         },
         async latestLedger() {

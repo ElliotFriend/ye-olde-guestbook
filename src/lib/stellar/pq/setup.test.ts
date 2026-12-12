@@ -847,6 +847,68 @@ describe('createSetupDeps', () => {
         }
     });
 
+    it('refuses a rule read that the wallet switched under', async () => {
+        const kit = {
+            contractId: ctx.contractId as string | undefined,
+            rpc: {
+                // Duck-typed instance entry: readAccountWasmHash only reads these fields.
+                getContractData: async () => ({
+                    val: {
+                        type: 'contractData',
+                        contractData: {
+                            val: {
+                                type: 'scvContractInstance',
+                                instance: {
+                                    executable: {
+                                        type: 'contractExecutableWasm',
+                                        wasmHash: {
+                                            toBytes: () => Buffer.from(ctx.currentWasmHash, 'hex'),
+                                        },
+                                    },
+                                },
+                            },
+                        },
+                    },
+                }),
+            },
+            rules: {
+                // The switch lands while the rules are being read.
+                count: async () => {
+                    kit.contractId = 'COTHER';
+                    return 0;
+                },
+            },
+        };
+        const deps = createSetupDeps(kit as unknown as SmartAccountKit, ctx, webAuthn, options);
+        await expect(deps.readState()).rejects.toBeInstanceOf(WalletChangedError);
+
+        // Without the switch the same read classifies normally.
+        kit.contractId = ctx.contractId;
+        kit.rules.count = async () => 0;
+        await expect(deps.readState()).resolves.toMatchObject({ kind: 'unrecognized' });
+    });
+
+    it('a stored marker wins over an older in-memory one once storage accepts writes again', () => {
+        const store = new Map<string, string>();
+        let refuse = true;
+        vi.stubGlobal('window', {
+            localStorage: {
+                getItem: (k: string) => store.get(k) ?? null,
+                setItem: (k: string, v: string) => {
+                    if (refuse) throw new Error('QuotaExceededError');
+                    store.set(k, v);
+                },
+                removeItem: (k: string) => store.delete(k),
+            },
+        });
+        const deps = createSetupDeps(fakeKit(ctx.contractId), ctx, webAuthn, options);
+        deps.pending.set({ step: 'upgradeCode', expiresAfter: 10, from: 'x' });
+        refuse = false;
+        const newer = { step: 'addRecoveryRule', expiresAfter: 20, from: 'y' };
+        deps.pending.set(newer);
+        expect(deps.pending.get()).toEqual(newer);
+    });
+
     it('keeps the pending marker in memory when localStorage refuses it', () => {
         const store = new Map<string, string>();
         vi.stubGlobal('window', {
