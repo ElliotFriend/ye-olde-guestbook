@@ -3,12 +3,15 @@
     passkey-only account, resume one that has a recovery rule, or repair one
     that needs it. It opens on an intro and submits nothing until the user
     clicks; every step that prompts for the passkey has its own button (Safari
-    only allows a passkey prompt right after a click). After each engine step
-    it looks at the state the step returned, not at whether it resolved, to
-    pick the next screen. It never holds a recovery phrase: that lives only in
+    only allows a passkey prompt right after a click). It marks setup started
+    only once Derive succeeds or a step is about to submit, so a passkey that
+    can't get past Derive isn't asked to finish. After each engine step it
+    looks at the state the step returned, not at whether it resolved, to pick
+    the next screen. It never holds a recovery phrase: that lives only in
     RecoveryPhraseStep, which hands up key_data. After signup, the intro button
     takes signup's PRF output and runs Derive with it at once, so the secret
-    never waits on screen and Derive needs only one more prompt.
+    never sits in component state while the intro is open, and Derive needs
+    only one more prompt.
 -->
 <script lang="ts">
     import LoaderCircle from '@lucide/svelte/icons/loader-circle';
@@ -51,6 +54,7 @@
         prfFailedAtStart,
         planFor,
         stepFits,
+        withStartedFlag,
         type StepId,
     } from './wizard.js';
 
@@ -224,7 +228,6 @@
         notice = null;
         index = 0;
         plan = next;
-        markSetupStarted(id);
         void accountStatus.refresh();
         if (first) void deriveWithSignupPrf(first);
     }
@@ -233,7 +236,7 @@
     async function deriveWithSignupPrf(first: Uint8Array) {
         derivingWithSignupPrf = true;
         try {
-            await runStep((d) => deriveKey(d, first));
+            await runStep('derive', (d) => deriveKey(d, first));
         } finally {
             first.fill(0);
             derivingWithSignupPrf = false;
@@ -286,7 +289,8 @@
         // Engine errors never carry a phrase; phrase errors stay in RecoveryPhraseStep.
         console.error('[setup]', err);
         if (hasInChain(err, SetupBusyError)) busy = true;
-        // A passkey without stable PRF changed nothing: drop "Setup unfinished".
+        // A passkey without stable PRF can't finish: drop a "Setup unfinished"
+        // left by an earlier session.
         if (flowContractId && prfFailedAtStart(plan, index, err)) {
             clearSetupStarted(flowContractId);
             void accountStatus.refresh();
@@ -310,15 +314,23 @@
         }
     }
 
-    async function runStep(work: (d: SetupDeps) => Promise<AccountState | null>) {
-        if (running || busy || !deps || walletChanged) return;
+    /** Mark setup started for the flow's account; refresh so the badge reads it. */
+    function markStarted() {
+        if (!flowContractId) return;
+        markSetupStarted(flowContractId);
+        void accountStatus.refresh();
+    }
+
+    async function runStep(id: StepId, work: (d: SetupDeps) => Promise<AccountState | null>) {
+        const d = deps;
+        if (running || busy || !d || walletChanged) return;
         running = true;
         error = null;
         notice = null;
         waiting = false;
         pollWarning = false;
         try {
-            await afterStep(await work(deps));
+            await afterStep(await withStartedFlag(id, markStarted, () => work(d)));
         } catch (err: unknown) {
             onStepError(err);
         } finally {
@@ -343,21 +355,27 @@
     function runCurrent() {
         switch (step) {
             case 'derive':
-                return runStep((d) => deriveKey(d));
+                return runStep('derive', (d) => deriveKey(d));
             case 'code':
-                return runStep((d) => upgradeCode(d));
+                return runStep('code', (d) => upgradeCode(d));
             case 'recovery':
-                return runStep((d) => addRecoveryRule(d, required(recoveryKeyData)));
+                return runStep('recovery', (d) => addRecoveryRule(d, required(recoveryKeyData)));
             case 'signer':
-                return runStep((d) =>
+                return runStep('signer', (d) =>
                     addSigningKey(d, required(signingKeyData), required(recoveryKeyData)),
                 );
             case 'remove-recovery':
-                return runStep((d) => removeRecoveryRule(d, required(removeRuleId)));
+                return runStep('remove-recovery', (d) =>
+                    removeRecoveryRule(d, required(removeRuleId)),
+                );
             case 'repair-recovery':
-                return runStep((d) => repairAddRecoveryRule(d, required(recoveryKeyData)));
+                return runStep('repair-recovery', (d) =>
+                    repairAddRecoveryRule(d, required(recoveryKeyData)),
+                );
             case 'keep-recovery':
-                return runStep((d) => repairKeepRecoveryRule(d, required(recoveryKeyData)));
+                return runStep('keep-recovery', (d) =>
+                    repairKeepRecoveryRule(d, required(recoveryKeyData)),
+                );
         }
     }
 

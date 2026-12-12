@@ -113,9 +113,31 @@ export function checkConfirmation(phrase: string, indexes: number[], answers: st
 }
 
 /**
- * Whether a step error means setup got nowhere: Derive, as the plan's first
- * step, found the passkey's PRF missing or unstable. Derive submits nothing,
- * so the account is as it was and the "setup started" flag should go.
+ * Run one step's work and set the "setup started" flag (through `mark`) at the
+ * point where leaving would leave setup unfinished. A step that submits marks
+ * it before it submits, so a transaction that lands is never missed. Derive
+ * submits nothing and marks it only once it succeeds: a passkey that fails or
+ * refuses Derive can't finish setup, so nothing should nag about it. The
+ * phrase steps submit nothing and never mark it.
+ */
+export async function withStartedFlag<T>(
+    step: StepId,
+    mark: () => void,
+    work: () => Promise<T>,
+): Promise<T> {
+    const submits = step !== 'derive' && step !== 'phrase' && step !== 'enter-phrase';
+    if (submits) mark();
+    const result = await work();
+    if (step === 'derive') mark();
+    return result;
+}
+
+/**
+ * Whether a step error means this passkey can't get setup anywhere: Derive, as
+ * the plan's first step, found its PRF missing or unstable. Derive submits
+ * nothing, so the account is as it was. A "setup started" flag left by an
+ * earlier session should go, so the passkey isn't asked to finish setup it
+ * can't finish.
  */
 export function prfFailedAtStart(
     plan: readonly StepId[] | null,

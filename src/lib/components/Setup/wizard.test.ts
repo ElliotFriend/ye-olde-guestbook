@@ -11,6 +11,7 @@ import {
     planFor,
     prfFailedAtStart,
     stepFits,
+    withStartedFlag,
 } from './wizard.js';
 
 const PHRASE = Array.from({ length: 24 }, (_, i) => `word${i}`).join(' ');
@@ -241,5 +242,76 @@ describe('prfFailedAtStart', () => {
             prfFailedAtStart(['keep-recovery', 'derive', 'signer'], 1, new UnstablePrfError()),
         ).toBe(false);
         expect(prfFailedAtStart(null, 0, new PrfUnavailableError())).toBe(false);
+    });
+});
+
+describe('withStartedFlag', () => {
+    const dismissed = () =>
+        new DOMException('The operation either timed out or was not allowed.', 'NotAllowedError');
+
+    it('leaves no started flag when Derive, at index 0, is dismissed or refused', async () => {
+        const plan = planFor({ kind: 'passkey-only', code: 'current' })!;
+        let marked = 0;
+        await expect(
+            withStartedFlag(
+                plan[0],
+                () => marked++,
+                () => Promise.reject(dismissed()),
+            ),
+        ).rejects.toThrow(DOMException);
+        expect(marked).toBe(0);
+    });
+
+    it('marks setup started once Derive succeeds, before the first submit', async () => {
+        const plan = planFor({ kind: 'passkey-only', code: 'legacy' })!;
+        const events: string[] = [];
+        const mark = () => events.push('mark');
+        await withStartedFlag(plan[0], mark, async () => {
+            events.push('derive');
+            return null;
+        });
+        expect(events).toEqual(['derive', 'mark']);
+        await withStartedFlag(plan[1], mark, async () => {
+            events.push('submit');
+            return null;
+        });
+        expect(events).toEqual(['derive', 'mark', 'mark', 'submit']);
+    });
+
+    it('marks before every submitting step, even one that then fails', async () => {
+        const submitting = [
+            'code',
+            'recovery',
+            'signer',
+            'remove-recovery',
+            'repair-recovery',
+            'keep-recovery',
+        ] as const;
+        for (const step of submitting) {
+            const events: string[] = [];
+            await expect(
+                withStartedFlag(
+                    step,
+                    () => events.push('mark'),
+                    () => {
+                        events.push('submit');
+                        return Promise.reject(new Error('send failed'));
+                    },
+                ),
+            ).rejects.toThrow('send failed');
+            expect(events, step).toEqual(['mark', 'submit']);
+        }
+    });
+
+    it('never marks for a step that only shows or checks a phrase', async () => {
+        let marked = 0;
+        for (const step of ['phrase', 'enter-phrase'] as const) {
+            await withStartedFlag(
+                step,
+                () => marked++,
+                async () => null,
+            );
+        }
+        expect(marked).toBe(0);
     });
 });

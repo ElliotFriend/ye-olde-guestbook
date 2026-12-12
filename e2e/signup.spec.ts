@@ -122,7 +122,7 @@ test('signup without PRF falls back to the passkey alone, and setup stops cleanl
     await expect(error).toContainText('Passkey not supported');
     await expect(error).toContainText(PRF_UNAVAILABLE);
 
-    // The failed Derive cleared the "began setup" flag, so the badge is unchanged.
+    // Derive failed, so setup never counted as started and the badge is unchanged.
     await expect(settingsBadge(page)).toHaveText('Not post-quantum protected');
     await page.reload();
     await expect(settingsBadge(page)).toHaveText('Not post-quantum protected', {

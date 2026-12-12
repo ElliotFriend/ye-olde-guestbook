@@ -31,8 +31,9 @@
                 });
 
             // Read the PRF result first: this copies the output and zeroes the
-            // response's buffer, so a failed deploy leaves no secret behind.
-            // No rawResponse counts as no PRF.
+            // response's buffer, so a deploy that reports failure leaves no
+            // secret behind. (If createWallet throws, we never see rawResponse
+            // and can't zero it.) No rawResponse counts as no PRF.
             const prf = rawResponse
                 ? registrationPrfFrom(rawResponse)
                 : { enabled: false, output: null };
