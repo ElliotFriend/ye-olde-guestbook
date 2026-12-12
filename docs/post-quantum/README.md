@@ -394,21 +394,24 @@ with an explanation instead of guessing.
 Two `needs-repair` states exist because a second device acting at the same
 time, tools outside the app, or a stale RPC read can leave them behind: an
 ML-DSA signer on rule 0 with no recovery rule, and more than one recovery
-rule. The wizard offers a repair for each.
+rule. The wizard offers a repair for each. It either adds a recovery rule
+(after the phrase is shown and confirmed) or keeps the one whose key matches
+the phrase and removes the rest.
 
 The stale read is the subtle one. The RPC is load balanced, so a read right
 after a transaction can come from a node a few ledgers behind and show the
 account as it was. After "I don't have my phrase" removed the recovery rule, a
 lagging node could still show it, accept the old phrase, and let the ML-DSA
 signer land with no recovery rule, from one device. Setup now guards against
-this with a read floor: every read reports the lowest ledger its simulations
-saw, each landed transaction raises the floor (kept per account in
-`localStorage`, so it survives a reload), and a read below the floor is read
-again, then refused with an error. That closes the gap for one browser. It
-doesn't cover a second browser or device, which has its own floor, so
-`needs-repair` still has a way to happen. It either adds a recovery rule (after the phrase is
-shown and confirmed) or keeps the one whose key matches the phrase and removes
-the rest.
+this with a read floor. Each read reports the lowest and highest ledgers its
+parts saw (they can come from different nodes). A landed transaction, or a
+read that shows a move, raises the floor to the ledger the change is known to
+be in, kept per account in `localStorage` so it survives a reload. A read
+whose lowest ledger is below the floor is read again, then refused with an
+error. That closes the gap for one browser. It doesn't cover a second browser
+or device, which has its own floor, so `needs-repair` still has a way to
+happen. The floor also assumes that the `latestLedger` RPC returns with a
+simulation is the ledger the simulation read, which the SDK docs don't state.
 
 ### Resume, and the phrase check
 
