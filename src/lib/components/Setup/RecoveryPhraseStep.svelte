@@ -155,8 +155,10 @@
                 Show a new phrase
             </button>
         {:else if !confirming}
+            <!-- translate="no": page translation would send the words to a translation service. -->
             <ol
                 class="grid grid-cols-2 sm:grid-cols-3 gap-2 list-none p-0"
+                translate="no"
                 data-testid="recovery-phrase"
             >
                 {#each words as word, i (i)}
@@ -192,7 +194,7 @@
             </button>
         {:else}
             <p>To check your copy, enter these three words from your phrase.</p>
-            <div class="grid gap-3 sm:grid-cols-3">
+            <div class="grid gap-3 sm:grid-cols-3" translate="no">
                 {#each indexes as index, i (index)}
                     <label class="label">
                         <span class="label-text">Word {index + 1}</span>
@@ -241,6 +243,7 @@
             <textarea
                 class="textarea font-mono"
                 rows="4"
+                translate="no"
                 spellcheck="false"
                 autocomplete="off"
                 autocapitalize="none"

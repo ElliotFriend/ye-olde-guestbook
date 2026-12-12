@@ -4,15 +4,21 @@
 // first, skips itself when its work already landed, and refuses any state it
 // doesn't start from. After a failed submit it waits until the signed auth
 // entry has expired or the account moved, so a step is never submitted twice.
+// Every read reports the ledger it saw, and a read older than the last
+// transaction setup saw land (the floor) is refused and read again, so a
+// lagging RPC node can't show a step a state the account already left.
 // Imports nothing from `$app/*` or the app's kit wrapper: the kit and the
 // signature expiry arrive as arguments.
 import { equalBytes } from '@noble/post-quantum/utils.js';
-import { xdr, type contract } from '@stellar/stellar-sdk';
-import type { SmartAccountKit, SignAndSubmitOptions } from 'smart-account-kit';
+import { rpc, xdr, type contract } from '@stellar/stellar-sdk';
+import {
+    SimulationError,
+    type SmartAccountKit,
+    type SignAndSubmitOptions,
+} from 'smart-account-kit';
 import {
     RECOVERY_RULE_NAME,
     classifyAccount,
-    readAccountWasmHash,
     readAllRules,
     type AccountContext,
     type AccountState,
@@ -21,6 +27,7 @@ import { runPrfCeremony } from './ceremony';
 import { PrfUnavailableError } from './cosigner';
 import { InvalidRecoveryPhraseError, deriveRecoverySeed, deriveSigningSeed } from './derive';
 import { describeSigningError, isPasskeyDismissal } from './errors';
+import { readAccountCode, simulatedRuleReads } from './ledgerReads';
 import { MlDsaSigner, keyDataFor } from './mldsaSigner';
 import type { WebAuthnFns } from './prf';
 
@@ -29,6 +36,8 @@ type Tx = contract.AssembledTransaction<unknown>;
 const POLL_INTERVAL_MS = 5000;
 /** Extra ledgers to wait past expiry, for RPC nodes that lag or disagree. */
 const RPC_LEDGER_MARGIN = 2;
+/** Reads in a row that may come back older than the floor before a step gives up. */
+const MAX_STALE_READS = 12;
 
 /** Every setup transaction is authorized by rule 0. Mirrors smartAccountClient's RULE_0. */
 const RULE_0: Pick<SignAndSubmitOptions, 'resolveContextRuleIds'> = {
@@ -66,6 +75,17 @@ export class SetupTransactionError extends Error {
     constructor(cause: unknown) {
         super("The setup transaction didn't go through.", { cause });
         this.name = 'SetupTransactionError';
+    }
+}
+
+/**
+ * The RPC kept answering with the account as it was before a transaction
+ * setup already saw land, so setup stopped rather than act on it.
+ */
+export class StaleReadError extends Error {
+    constructor() {
+        super("The network hasn't caught up with setup's last transaction yet.");
+        this.name = 'StaleReadError';
     }
 }
 
@@ -109,11 +129,18 @@ export interface PendingSubmit {
     from: string;
 }
 
+/** A read of the account, and the lowest ledger any part of the read reported. */
+export interface StateRead {
+    state: AccountState;
+    ledger: number;
+}
+
 export interface SetupDeps {
     ctx: AccountContext;
     /** The kit's auth entry lifetime, `SIGNATURE_EXPIRATION_LEDGERS`. */
     signatureExpirationLedgers: number;
-    readState(): Promise<AccountState>;
+    readState(): Promise<StateRead>;
+    /** The network's latest ledger; only sets a new signature's expiration. */
     latestLedger(): Promise<number>;
     /** Runs `fn` holding the account's setup lock; throws `SetupBusyError` if it is held. */
     withLock<T>(fn: () => Promise<T>): Promise<T>;
@@ -128,6 +155,16 @@ export interface SetupDeps {
         set(p: PendingSubmit): void;
         clear(): void;
     };
+    /**
+     * The read floor: the highest ledger in which setup saw this account
+     * change (a landed transaction, or a read that saw a move). Reads older
+     * than it are refused. Only ever rises; in a browser it lives in
+     * localStorage, kept per account after the pending marker clears. Not secret.
+     */
+    floor: {
+        get(): number;
+        raise(ledger: number): void;
+    };
     /** Called for each read error while polling, which keeps polling. */
     onPollError?(err: unknown): void;
     /** Called when a step starts waiting to see whether an earlier submit landed. */
@@ -136,9 +173,14 @@ export interface SetupDeps {
     ceremony(): Promise<Uint8Array | null>;
     /**
      * Signs under rule 0 with exactly this signature expiration ledger and
-     * submits; throws `SetupTransactionError` on failure.
+     * submits; returns the ledger the transaction landed in. Throws
+     * `SetupTransactionError` on failure.
      */
-    submit(tx: Tx, expiration: number): Promise<void>;
+    submit(tx: Tx, expiration: number): Promise<number>;
+    /**
+     * Each throws `SetupTransactionError` when the transaction's simulation
+     * failed, before anything is signed.
+     */
     build: {
         upgrade(): Promise<Tx>;
         addRecoveryRule(keyData: Uint8Array): Promise<Tx>;
@@ -247,6 +289,44 @@ function storagePendingStore(storage: Storage, key: string): SetupDeps['pending'
     };
 }
 
+/**
+ * The floor in localStorage, with an in-memory copy that never goes down. A
+ * refused write keeps the in-memory one, so this page still holds the floor.
+ */
+function storageFloor(storage: Storage | undefined, key: string): SetupDeps['floor'] {
+    let kept = 0;
+    const stored = () => {
+        try {
+            const n = Number(storage?.getItem(key) ?? 0);
+            return Number.isSafeInteger(n) && n > 0 ? n : 0;
+        } catch {
+            return 0;
+        }
+    };
+    return {
+        get: () => Math.max(kept, stored()),
+        raise(ledger) {
+            if (ledger <= Math.max(kept, stored())) return;
+            kept = ledger;
+            try {
+                storage?.setItem(key, String(ledger));
+            } catch {
+                // Refused (quota, privacy mode): the in-memory floor still guards this page.
+            }
+        },
+    };
+}
+
+/** Throws before signing when a built transaction's simulation failed: it can't land. */
+function simulated(tx: Tx): Tx {
+    if (tx.simulation && rpc.Api.isSimulationError(tx.simulation)) {
+        throw new SetupTransactionError(
+            new SimulationError(`The transaction's simulation failed: ${tx.simulation.error}`),
+        );
+    }
+    return tx;
+}
+
 /** localStorage in a browser, or undefined where it is missing or refused. */
 function browserStorage(): Storage | undefined {
     // Only in a browser: Node 25+ warns on reading globalThis.localStorage
@@ -278,13 +358,18 @@ export function createSetupDeps(
         signatureExpirationLedgers: options.signatureExpirationLedgers,
         async readState() {
             sameWallet();
-            const [rules, wasmHash] = await Promise.all([
-                readAllRules(kit),
-                readAccountWasmHash(kit.rpc, ctx.contractId),
+            // Not the kit's rule reads: they drop the ledger each answer came from.
+            const reads = simulatedRuleReads(kit.rpc, ctx.contractId, kit.networkPassphrase);
+            const [rules, code] = await Promise.all([
+                readAllRules(reads),
+                readAccountCode(kit.rpc, ctx.contractId),
             ]);
-            // A switch during the read means the rules may be another account's.
+            // The reads name ctx.contractId, but a switch still ends the flow.
             sameWallet();
-            return classifyAccount(rules, wasmHash, ctx);
+            return {
+                state: classifyAccount(rules, code.wasmHash, ctx),
+                ledger: Math.min(reads.lowestLedger(), code.ledger),
+            };
         },
         async latestLedger() {
             return (await kit.rpc.getLatestLedger()).sequence;
@@ -296,6 +381,7 @@ export function createSetupDeps(
         pending: storage
             ? storagePendingStore(storage, `pq-setup-pending:${ctx.contractId}`)
             : memoryPendingStore(),
+        floor: storageFloor(storage, `pq-setup-floor:${ctx.contractId}`),
         async ceremony() {
             sameWallet();
             const credentialId = kit.credentialId;
@@ -306,27 +392,38 @@ export function createSetupDeps(
             sameWallet();
             const result = await kit.signAndSubmitAdmin(tx, { ...RULE_0, expiration });
             if (!result.success) throw new SetupTransactionError(result.error);
+            // The kit polls getTransaction until SUCCESS, whose response always
+            // carries the ledger. Without it there is no floor to set, so treat
+            // the submit as unconfirmed: the engine polls until the account moves.
+            if (result.ledger === undefined) {
+                throw new SetupTransactionError(
+                    new Error('The submit result did not say which ledger it landed in.'),
+                );
+            }
+            return result.ledger;
         },
         build: {
             async upgrade() {
                 sameWallet();
-                return (await kit.upgrade(ctx.currentWasmHash)) as Tx;
+                return simulated((await kit.upgrade(ctx.currentWasmHash)) as Tx);
             },
             async addRecoveryRule(keyData) {
                 sameWallet();
-                return (await kit.rules.add(...recoveryRuleArgs(ctx, keyData))) as Tx;
+                return simulated((await kit.rules.add(...recoveryRuleArgs(ctx, keyData))) as Tx);
             },
             async removeRule(id) {
                 sameWallet();
-                return (await kit.rules.remove(id)) as Tx;
+                return simulated((await kit.rules.remove(id)) as Tx);
             },
             async addSigningKey(keyData) {
                 sameWallet();
-                return (await kit.signers.addBatch(
-                    0,
-                    [{ tag: 'External', values: [ctx.mldsaVerifier, keyData as Buffer] }],
-                    { existingSignerCount: 1 },
-                )) as Tx;
+                return simulated(
+                    (await kit.signers.addBatch(
+                        0,
+                        [{ tag: 'External', values: [ctx.mldsaVerifier, keyData as Buffer] }],
+                        { existingSignerCount: 1 },
+                    )) as Tx,
+                );
             },
         },
     };
@@ -424,46 +521,72 @@ const pastExpiry = (marker: PendingSubmit, ledger: number) =>
     ledger > marker.expiresAfter - 1 + RPC_LEDGER_MARGIN;
 
 /**
- * Polls until the account moves off `marker.from` (returns the new state) or
- * the signed entry can no longer land (returns null). Read errors are
- * reported and polling goes on: a flaky RPC must not unblock a retry early.
- * A wallet switch throws `WalletChangedError` and leaves the marker in place,
- * since another account's rules say nothing about whether this submit landed.
+ * Reads the account until a read is at or above the floor and passes `accept`,
+ * waiting between reads. Read errors propagate. Throws `StaleReadError` after
+ * `MAX_STALE_READS` reads that didn't qualify.
+ */
+async function readFresh(
+    deps: SetupDeps,
+    accept: (read: StateRead) => boolean = () => true,
+): Promise<StateRead> {
+    for (let attempt = 1; ; attempt++) {
+        const read = await deps.readState();
+        if (read.ledger >= deps.floor.get() && accept(read)) return read;
+        if (attempt >= MAX_STALE_READS) throw new StaleReadError();
+        await deps.sleep(POLL_INTERVAL_MS);
+    }
+}
+
+/**
+ * Polls until the account moves off `marker.from` (returns the new state and
+ * raises the floor to that read's ledger) or a read at a ledger past the
+ * signed entry's expiry still shows no move (returns null). A read below the
+ * floor says nothing either way and is skipped. Read errors are reported and
+ * polling goes on: a flaky RPC must not unblock a retry early. A wallet
+ * switch throws `WalletChangedError` and leaves the marker in place, since
+ * another account's rules say nothing about whether this submit landed.
  */
 async function waitForMove(deps: SetupDeps, marker: PendingSubmit): Promise<AccountState | null> {
     deps.onWaiting?.();
     for (;;) {
         await deps.sleep(POLL_INTERVAL_MS);
-        let ledger: number;
-        let state: AccountState;
+        let read: StateRead;
         try {
-            // Ledger first: if it is past expiry, a later read that still
-            // shows no move means the entry can never land.
-            ledger = await deps.latestLedger();
-            state = await deps.readState();
+            read = await deps.readState();
         } catch (err) {
             if (err instanceof WalletChangedError) throw err;
             deps.onPollError?.(err);
             continue;
         }
-        if (stateFingerprint(state) !== marker.from) return state;
-        if (pastExpiry(marker, ledger)) return null;
+        if (read.ledger < deps.floor.get()) continue;
+        if (stateFingerprint(read.state) !== marker.from) {
+            deps.floor.raise(read.ledger);
+            return read.state;
+        }
+        // Every part of the read saw this ledger or later, so an entry that
+        // expired before it would show here if it had landed.
+        if (pastExpiry(marker, read.ledger)) return null;
     }
 }
 
 /**
- * Reads the account at the start of a step. If an earlier page left a submit
- * that may still land, waits for it instead of letting the step submit again:
- * a move returns the new state, and an expiry throws so the user retries.
+ * Reads the account at the start of a step, never below the floor. If an
+ * earlier page left a submit that may still land, waits for it instead of
+ * letting the step submit again: a move returns the new state, and an expiry
+ * throws so the user retries.
  */
 async function readSettledState(deps: SetupDeps): Promise<AccountState> {
     const marker = deps.pending.get();
-    if (!marker) return deps.readState();
-    const ledger = await deps.latestLedger();
-    const state = await deps.readState();
-    if (stateFingerprint(state) !== marker.from || pastExpiry(marker, ledger)) {
+    const read = await readFresh(deps);
+    if (!marker) return read.state;
+    if (stateFingerprint(read.state) !== marker.from) {
+        deps.floor.raise(read.ledger);
         deps.pending.clear();
-        return state;
+        return read.state;
+    }
+    if (pastExpiry(marker, read.ledger)) {
+        deps.pending.clear();
+        return read.state;
     }
     const moved = await waitForMove(deps, marker);
     deps.pending.clear();
@@ -482,9 +605,12 @@ const failedBeforeSigning = (err: unknown) =>
 
 /**
  * Builds and submits one step's transaction, then returns the account's new
- * state. The signed entry expires at a ledger fixed here, recorded in the
- * pending marker before submitting. If the submit throws, polls until the
- * account moves (success) or the entry can no longer land (throws).
+ * state. A build whose simulation failed throws before the marker is set. The
+ * signed entry expires at a ledger fixed here, recorded in the pending marker
+ * before submitting. On success the floor rises to the ledger it landed in, and
+ * the account is read until a read at or above it shows the move. If the
+ * submit throws, polls until the account moves (success) or the entry can no
+ * longer land (throws).
  */
 async function run(
     deps: SetupDeps,
@@ -500,8 +626,9 @@ async function run(
         from: stateFingerprint(from),
     };
     deps.pending.set(marker);
+    let landed: number;
     try {
-        await deps.submit(tx, expiration);
+        landed = await deps.submit(tx, expiration);
     } catch (err) {
         // The guard runs before anything is signed, so this submit can't land.
         if (err instanceof WalletChangedError) {
@@ -518,8 +645,11 @@ async function run(
         if (moved) return moved;
         throw failure;
     }
+    // Raised before the marker clears, so a reload in between still has a floor.
+    deps.floor.raise(landed);
     deps.pending.clear();
-    return deps.readState();
+    const after = await readFresh(deps, (read) => stateFingerprint(read.state) !== marker.from);
+    return after.state;
 }
 
 /** Step: upgrade legacy account code to the current code. */
@@ -720,6 +850,13 @@ export function describeSetupError(err: unknown): { title: string; description: 
                     current.state.kind === 'unrecognized'
                         ? `Setup only changes accounts it recognizes, so nothing was submitted. What it found: ${current.state.reason.replace(/\.?$/, '.')}`
                         : "This account isn't in the state this step starts from, so nothing was submitted. Reload the page to see where setup stands.",
+            };
+        }
+        if (current instanceof StaleReadError) {
+            return {
+                title: 'The network is behind',
+                description:
+                    "The network kept showing your account as it was before setup's last transaction, so setup stopped rather than act on old information. Wait a minute, then reload this page to see where your account stands.",
             };
         }
         if (current instanceof SetupVerificationError) {

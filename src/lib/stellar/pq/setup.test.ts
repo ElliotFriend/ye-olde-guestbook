@@ -11,6 +11,7 @@ import {
     SetupBusyError,
     SetupTransactionError,
     SetupVerificationError,
+    StaleReadError,
     UnexpectedAccountStateError,
     UnstablePrfError,
     WalletChangedError,
@@ -62,6 +63,9 @@ type SubmitMode =
 /**
  * An in-memory account. `submit` applies the built "transaction" to the state,
  * and can be told to fail, to land but throw, or to land a few polls later.
+ * The chain keeps every state by ledger; a transaction lands in the current
+ * ledger, and each `sleep` closes one. `lagReads` makes the next reads come
+ * from a node that many ledgers behind.
  */
 function fakeDeps(
     initial: AccountState,
@@ -74,6 +78,9 @@ function fakeDeps(
     let state = initial;
     let nextRuleId = 1;
     let ledger = 1000;
+    const history: { ledger: number; state: AccountState }[] = [{ ledger: 0, state: initial }];
+    const lags: number[] = [];
+    let floor = 0;
     let inFlight: { tx: Tx; pollsLeft: number } | null = null;
     let marker: PendingSubmit | null = null;
     const submitted: Tx[] = [];
@@ -90,6 +97,14 @@ function fakeDeps(
     };
 
     function apply(tx: Tx) {
+        applyToState(tx);
+        history.push({ ledger, state });
+    }
+
+    /** The state a node at `at` shows: the last one recorded at or before it. */
+    const stateAt = (at: number) => history.filter((h) => h.ledger <= at).at(-1)!.state;
+
+    function applyToState(tx: Tx) {
         const s = state;
         switch (tx.op) {
             case 'upgrade':
@@ -146,6 +161,13 @@ function fakeDeps(
                         recoveryKeyData: s.recoveryKeyData,
                         signingKeyData: opts.recordedSigningKey ?? tx.keyData,
                     };
+                } else if (s.kind === 'passkey-only' && s.code === 'current') {
+                    // The chain doesn't check setup's order: this is the bad outcome.
+                    state = {
+                        kind: 'needs-repair',
+                        problem: 'signer-without-recovery',
+                        signingKeyData: tx.keyData,
+                    };
                 }
                 return;
         }
@@ -162,7 +184,8 @@ function fakeDeps(
                 apply(inFlight.tx);
                 inFlight = null;
             }
-            return state;
+            const at = ledger - (lags.shift() ?? 0);
+            return { state: stateAt(at), ledger: at };
         },
         async latestLedger() {
             return ledger;
@@ -187,6 +210,12 @@ function fakeDeps(
                 marker = null;
             },
         },
+        floor: {
+            get: () => floor,
+            raise: (n) => {
+                floor = Math.max(floor, n);
+            },
+        },
         onPollError: (err) => pollErrors.push(err),
         onWaiting: () => {
             waits++;
@@ -200,7 +229,7 @@ function fakeDeps(
             switch (mode.kind) {
                 case 'ok':
                     apply(tx);
-                    return;
+                    return ledger;
                 case 'fail':
                     throw new SetupTransactionError(new Error('relayer timeout'));
                 case 'land-then-throw':
@@ -212,7 +241,7 @@ function fakeDeps(
                 case 'block':
                     await mode.release;
                     apply(tx);
-                    return;
+                    return ledger;
             }
         },
         build: {
@@ -237,6 +266,16 @@ function fakeDeps(
         },
         get marker() {
             return marker;
+        },
+        get floor() {
+            return floor;
+        },
+        get ledger() {
+            return ledger;
+        },
+        /** The next reads come from a node this many ledgers behind, one lag per read. */
+        lagReads(...behind: number[]) {
+            lags.push(...behind);
         },
         get waits() {
             return waits;
@@ -561,6 +600,8 @@ describe('in-flight guard', () => {
         await expect(addRecoveryRule(f.deps, key(9))).resolves.toEqual(recoveryAdded(key(9)));
         expect(f.submitted).toEqual([]);
         expect(f.marker).toBeNull();
+        // The read that saw the move (ledger 1002) is the new floor.
+        expect(f.floor).toBe(1002);
 
         // Already moved by the time the page loaded: no polling at all.
         const g = fakeDeps(recoveryAdded(key(9)));
@@ -637,6 +678,23 @@ describe('in-flight guard', () => {
         expect(f.marker).toBeNull();
     });
 
+    it('a build whose simulation failed never sets the marker or polls', async () => {
+        const f = fakeDeps(legacy);
+        f.deps.build.upgrade = async () => {
+            throw new SetupTransactionError(new Error('simulation failed'));
+        };
+        let set = false;
+        const pendingSet = f.deps.pending.set;
+        f.deps.pending.set = (p) => {
+            set = true;
+            pendingSet(p);
+        };
+        await expect(upgradeCode(f.deps)).rejects.toBeInstanceOf(SetupTransactionError);
+        expect(set).toBe(false);
+        expect(f.sleeps).toEqual([]);
+        expect(f.submitted).toEqual([]);
+    });
+
     it('sets the marker before submitting and clears it after', async () => {
         const f = fakeDeps(legacy);
         let seen: PendingSubmit | null = null;
@@ -652,6 +710,105 @@ describe('in-flight guard', () => {
             from: stateFingerprint(legacy),
         });
         expect(f.marker).toBeNull();
+    });
+});
+
+describe('read floor', () => {
+    /** A lost-phrase removal of rule 1 (recovery key 8) that lands in ledger 1000. */
+    async function afterRemoval() {
+        const f = fakeDeps(recoveryAdded(key(8), 1));
+        await expect(removeRecoveryRule(f.deps, 1)).resolves.toEqual(current);
+        expect(f.floor).toBe(1000);
+        return f;
+    }
+
+    it('scenario B: a stale read after the removal never lets add_signer run', async () => {
+        // Without a floor, a node one ledger behind still shows the old recovery
+        // rule, the old phrase matches it, and the signer lands with no recovery.
+        const unguarded = await afterRemoval();
+        unguarded.lagReads(1);
+        const noFloor = { ...unguarded.deps, floor: { get: () => 0, raise: () => undefined } };
+        await addSigningKey(noFloor, key(5), key(8)).catch(() => undefined);
+        expect(unguarded.state).toMatchObject({ problem: 'signer-without-recovery' });
+
+        // With it, the stale read is refused and read again; the fresh one shows passkey-only.
+        const f = await afterRemoval();
+        f.lagReads(1);
+        await expect(addSigningKey(f.deps, key(5), key(8))).rejects.toBeInstanceOf(
+            UnexpectedAccountStateError,
+        );
+        expect(f.sleeps).toEqual([5000]);
+        expect(f.submitted.map((t) => t.op)).toEqual(['removeRule']);
+        expect(f.state).toEqual(current);
+
+        // A node that stays behind ends in a clear error, never a pass.
+        const g = await afterRemoval();
+        g.lagReads(...Array<number>(20).fill(50));
+        await expect(addSigningKey(g.deps, key(5), key(8))).rejects.toBeInstanceOf(StaleReadError);
+        expect(g.sleeps).toHaveLength(11);
+        expect(g.submitted.map((t) => t.op)).toEqual(['removeRule']);
+    });
+
+    it('re-reads after a confirmed success until a read at or above the landed ledger shows the move', async () => {
+        const f = fakeDeps(current);
+        const submit = f.deps.submit;
+        f.deps.submit = async (tx, expiration) => {
+            const landed = await submit(tx, expiration);
+            f.lagReads(1);
+            return landed;
+        };
+        await expect(addRecoveryRule(f.deps, key(9))).resolves.toEqual(recoveryAdded(key(9)));
+        expect(f.sleeps).toEqual([5000]);
+        expect(f.floor).toBe(1000);
+        expect(f.marker).toBeNull();
+
+        // Bounded: a read that never catches up is an error, with the floor kept.
+        const g = fakeDeps(current);
+        const submitG = g.deps.submit;
+        g.deps.submit = async (tx, expiration) => {
+            const landed = await submitG(tx, expiration);
+            g.lagReads(...Array<number>(20).fill(50));
+            return landed;
+        };
+        await expect(addRecoveryRule(g.deps, key(9))).rejects.toBeInstanceOf(StaleReadError);
+        expect(g.floor).toBe(1000);
+        expect(g.marker).toBeNull();
+        expect(g.submitted).toHaveLength(1);
+    });
+
+    it('a stale read that looks like a move is not taken for one while waiting', async () => {
+        const f = await afterRemoval();
+        // A later page's addRecoveryRule (key 9) that never landed.
+        f.deps.pending.set({
+            step: 'addRecoveryRule',
+            expiresAfter: 1000 + EXPIRY + 1,
+            from: stateFingerprint(current),
+        });
+        // The first polls come from a node behind the floor, which still shows rule 1 (key 8).
+        f.lagReads(0, ...Array<number>(5).fill(10));
+        const err = await addRecoveryRule(f.deps, key(9)).catch((e: unknown) => e);
+        expect(err).toBeInstanceOf(SetupTransactionError);
+        expect(err).not.toBeInstanceOf(RecoveryRuleMismatchError);
+        expect(f.submitted.map((t) => t.op)).toEqual(['removeRule']);
+        expect(f.marker).toBeNull();
+    });
+
+    it("decides expiry from the read's own ledger, not a separate latest-ledger call", async () => {
+        const f = fakeDeps(current);
+        f.deps.pending.set({
+            step: 'addRecoveryRule',
+            expiresAfter: 1000 + EXPIRY + 1,
+            from: stateFingerprint(current),
+        });
+        // Another node is far ahead; it must not end the wait.
+        f.deps.latestLedger = async () => 1_000_000;
+        // Every read comes from a node 5 ledgers behind the tip.
+        f.lagReads(...Array<number>(EXPIRY + 20).fill(5));
+        const err = await addRecoveryRule(f.deps, key(9)).catch((e: unknown) => e);
+        expect(err).toBeInstanceOf(SetupTransactionError);
+        expect(f.submitted).toEqual([]);
+        // Read ledger = tip - 5 must pass 1000 + 60 + 2, so the tip reaches 1068.
+        expect(f.sleeps).toHaveLength(EXPIRY + 8);
     });
 });
 
@@ -759,8 +916,9 @@ describe('repairs', () => {
         };
         const submit = f.deps.submit;
         f.deps.submit = async (tx, expiration) => {
-            await submit(tx, expiration);
+            const landed = await submit(tx, expiration);
             f.switchWallet();
+            return landed;
         };
         await expect(repairKeepRecoveryRule(f.deps, key(9))).rejects.toBeInstanceOf(
             WalletChangedError,
@@ -847,45 +1005,156 @@ describe('createSetupDeps', () => {
         }
     });
 
-    it('refuses a rule read that the wallet switched under', async () => {
+    /** A kit whose RPC answers the account reads: no rules, current code, ledgers from `ledgers`. */
+    const readableKit = (ledgers: number[], onSimulate?: () => void) => {
+        const next = () => ledgers.shift() ?? 100;
         const kit = {
             contractId: ctx.contractId as string | undefined,
+            networkPassphrase: 'Test SDF Network ; September 2015',
             rpc: {
-                // Duck-typed instance entry: readAccountWasmHash only reads these fields.
-                getContractData: async () => ({
-                    val: {
-                        type: 'contractData',
-                        contractData: {
+                simulateTransaction: async () => {
+                    onSimulate?.();
+                    return {
+                        latestLedger: next(),
+                        result: { retval: xdr.ScVal.scvU32(0), auth: [] },
+                    };
+                },
+                // Duck-typed instance entry: readAccountCode only reads these fields.
+                getLedgerEntries: async () => ({
+                    latestLedger: next(),
+                    entries: [
+                        {
                             val: {
-                                type: 'scvContractInstance',
-                                instance: {
-                                    executable: {
-                                        type: 'contractExecutableWasm',
-                                        wasmHash: {
-                                            toBytes: () => Buffer.from(ctx.currentWasmHash, 'hex'),
+                                type: 'contractData',
+                                contractData: {
+                                    val: {
+                                        type: 'scvContractInstance',
+                                        instance: {
+                                            executable: {
+                                                type: 'contractExecutableWasm',
+                                                wasmHash: {
+                                                    toBytes: () =>
+                                                        Buffer.from(ctx.currentWasmHash, 'hex'),
+                                                },
+                                            },
                                         },
                                     },
                                 },
                             },
                         },
-                    },
+                    ],
                 }),
             },
-            rules: {
-                // The switch lands while the rules are being read.
-                count: async () => {
-                    kit.contractId = 'COTHER';
-                    return 0;
-                },
-            },
         };
+        return kit;
+    };
+
+    it('refuses a rule read that the wallet switched under', async () => {
+        const kit = readableKit([], () => {
+            // The switch lands while the rules are being read.
+            kit.contractId = 'COTHER';
+        });
         const deps = createSetupDeps(kit as unknown as SmartAccountKit, ctx, webAuthn, options);
         await expect(deps.readState()).rejects.toBeInstanceOf(WalletChangedError);
 
         // Without the switch the same read classifies normally.
-        kit.contractId = ctx.contractId;
-        kit.rules.count = async () => 0;
-        await expect(deps.readState()).resolves.toMatchObject({ kind: 'unrecognized' });
+        const steady = readableKit([]);
+        const ok = createSetupDeps(steady as unknown as SmartAccountKit, ctx, webAuthn, options);
+        await expect(ok.readState()).resolves.toMatchObject({ state: { kind: 'unrecognized' } });
+    });
+
+    it('reports the lowest ledger of every read it made', async () => {
+        // The two rule-count simulations and the code read, in whatever order they run.
+        const kit = readableKit([120, 117, 119]);
+        const deps = createSetupDeps(kit as unknown as SmartAccountKit, ctx, webAuthn, options);
+        await expect(deps.readState()).resolves.toMatchObject({ ledger: 117 });
+    });
+
+    it('keeps the read floor across a reload, only raises it, and keeps it when the marker clears', () => {
+        const store = new Map<string, string>();
+        vi.stubGlobal('window', {
+            localStorage: {
+                getItem: (k: string) => store.get(k) ?? null,
+                setItem: (k: string, v: string) => store.set(k, v),
+                removeItem: (k: string) => store.delete(k),
+            },
+        });
+        const first = createSetupDeps(fakeKit(ctx.contractId), ctx, webAuthn, options);
+        expect(first.floor.get()).toBe(0);
+        first.floor.raise(500);
+        first.pending.set({ step: 'upgradeCode', expiresAfter: 10, from: 'x' });
+        first.pending.clear();
+        first.floor.raise(400);
+
+        const reloaded = createSetupDeps(fakeKit(ctx.contractId), ctx, webAuthn, options);
+        expect(reloaded.floor.get()).toBe(500);
+        expect(store.get(`pq-setup-floor:${ctx.contractId}`)).toBe('500');
+        // Per account.
+        const other = { ...ctx, contractId: 'COTHER' };
+        expect(createSetupDeps(fakeKit('COTHER'), other, webAuthn, options).floor.get()).toBe(0);
+    });
+
+    it('keeps the floor in memory when localStorage refuses it', () => {
+        vi.stubGlobal('window', {
+            localStorage: {
+                getItem: () => null,
+                setItem: () => {
+                    throw new Error('QuotaExceededError');
+                },
+                removeItem: () => undefined,
+            },
+        });
+        const deps = createSetupDeps(fakeKit(ctx.contractId), ctx, webAuthn, options);
+        deps.floor.raise(700);
+        expect(deps.floor.get()).toBe(700);
+    });
+
+    it('submit returns the ledger the transaction landed in', async () => {
+        const kit = fakeKit(ctx.contractId) as unknown as { signAndSubmitAdmin: unknown };
+        kit.signAndSubmitAdmin = async () => ({ success: true, hash: 'h', ledger: 4321 });
+        const deps = createSetupDeps(kit as SmartAccountKit, ctx, webAuthn, options);
+        await expect(deps.submit({} as never, 5)).resolves.toBe(4321);
+
+        // No ledger: not a confirmed landing, so the engine polls instead of trusting it.
+        kit.signAndSubmitAdmin = async () => ({ success: true, hash: 'h' });
+        await expect(deps.submit({} as never, 5)).rejects.toBeInstanceOf(SetupTransactionError);
+    });
+
+    it('a build whose simulation failed throws before anything is signed', async () => {
+        const failed = {
+            simulation: {
+                id: '1',
+                latestLedger: 9,
+                events: [],
+                error: 'HostError: Error(Contract, #3001)',
+            },
+        };
+        const built = {
+            simulation: {
+                id: '1',
+                latestLedger: 9,
+                events: [],
+                result: { auth: [], retval: xdr.ScVal.scvVoid() },
+            },
+        };
+        const kit = {
+            contractId: ctx.contractId,
+            upgrade: async () => failed,
+            rules: { add: async () => failed, remove: async () => built },
+            signers: { addBatch: async () => failed },
+        } as unknown as SmartAccountKit;
+        const deps = createSetupDeps(kit, ctx, webAuthn, options);
+        for (const build of [
+            () => deps.build.upgrade(),
+            () => deps.build.addRecoveryRule(key(9)),
+            () => deps.build.addSigningKey(key(5)),
+        ]) {
+            const err = await build().catch((e: unknown) => e);
+            expect(err).toBeInstanceOf(SetupTransactionError);
+            expect(String((err as Error).cause)).toMatch(/#3001/);
+        }
+        // A good simulation passes through untouched.
+        await expect(deps.build.removeRule(1)).resolves.toBe(built);
     });
 
     it('a stored marker wins over an older in-memory one once storage accepts writes again', () => {
@@ -972,6 +1241,11 @@ describe('describeSetupError', () => {
         expect(describeSetupError(new SetupTransactionError(new WalletChangedError()))?.title).toBe(
             'You switched accounts',
         );
+        expect(describeSetupError(new StaleReadError())).toEqual({
+            title: 'The network is behind',
+            description:
+                "The network kept showing your account as it was before setup's last transaction, so setup stopped rather than act on old information. Wait a minute, then reload this page to see where your account stands.",
+        });
         expect(describeSetupError(new SetupBusyError())?.description).toBe(
             'Setup is running in another tab or window. Finish it there, or close it and try again.',
         );

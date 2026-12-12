@@ -5,7 +5,7 @@
 // from `$app/*` or the app's kit wrapper.
 import { equalBytes } from '@noble/post-quantum/utils.js';
 import { xdr, type rpc } from '@stellar/stellar-sdk';
-import type { ContextRule, ContractSigner, SmartAccountKit } from 'smart-account-kit';
+import type { ContextRule, ContractSigner } from 'smart-account-kit';
 import { hasMlDsaKeyLayout, isGuestbookMlDsaSigner } from './mldsaSigner';
 
 export const RECOVERY_RULE_NAME = 'recovery';
@@ -85,11 +85,19 @@ const MAX_CONSECUTIVE_GAPS = 64;
 /** Scans that may see the count change before `readAllRules` gives up. */
 const MAX_SCAN_ATTEMPTS = 3;
 
+/**
+ * What `readAllRules` reads through: the kit, or reads that also report their
+ * ledger (`ledgerReads.ts`).
+ */
+export interface RuleSource {
+    rules: {
+        count(): Promise<number | bigint>;
+        get(id: number): Promise<{ result: ContextRule }>;
+    };
+}
+
 /** Reads IDs from 0 until `count` rules are found. */
-async function scanRules(
-    kit: Pick<SmartAccountKit, 'rules'>,
-    count: number,
-): Promise<ContextRule[]> {
+async function scanRules(kit: RuleSource, count: number): Promise<ContextRule[]> {
     const rules: ContextRule[] = [];
     let gaps = 0;
     for (let id = 0; rules.length < count; id++) {
@@ -121,7 +129,7 @@ async function scanRules(
  * `kit.rules.list()`: it gives up after three misses, treats transient errors
  * as misses, and drops expired rules, any of which could hide a recovery rule.
  */
-export async function readAllRules(kit: Pick<SmartAccountKit, 'rules'>): Promise<ContextRule[]> {
+export async function readAllRules(kit: RuleSource): Promise<ContextRule[]> {
     let count = Number(await kit.rules.count());
     for (let attempt = 1; attempt <= MAX_SCAN_ATTEMPTS; attempt++) {
         const rules = await scanRules(kit, count);

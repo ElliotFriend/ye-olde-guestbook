@@ -109,6 +109,11 @@ async function expectSetupDone(page: Page) {
     await expect(page.getByText('Post-quantum protected', { exact: true }).first()).toBeVisible();
 }
 
+/** Page translation is off for this element (set on it or inherited), so the phrase never goes out. */
+async function expectNoTranslate(locator: Locator) {
+    expect(await locator.evaluate((el) => (el as HTMLElement).translate), 'translate').toBe(false);
+}
+
 /**
  * Run the wizard from the intro through the recovery rule, so the signer step
  * is on screen. Returns the account address and the phrase words (secret:
@@ -124,12 +129,14 @@ async function setupUntilSigner(page: Page): Promise<{ contractId: string; words
     await expectStep(page, 'phrase');
     const words = await page.getByTestId('recovery-phrase-word').allInnerTexts();
     expect(words.length, 'recovery phrase word count').toBe(24);
+    await expectNoTranslate(page.getByTestId('recovery-phrase'));
     const contractId = (await page.getByTestId('recovery-phrase-address').innerText()).trim();
     await page.getByTestId('recovery-phrase-written').click();
 
     const inputs = page.getByTestId('recovery-confirm-input');
     await expect(inputs).toHaveCount(3);
     for (const input of await inputs.all()) {
+        await expectNoTranslate(input);
         const position = Number(await input.getAttribute('data-word-position'));
         await typeSecret(input, words[position - 1]);
     }
@@ -264,6 +271,7 @@ test('resume after the recovery rule landed, by entering the phrase', async ({ p
     await clickStepButton(page);
 
     await expectStep(page, 'enter-phrase');
+    await expectNoTranslate(page.getByTestId('recovery-phrase-input'));
     await typeSecret(page.getByTestId('recovery-phrase-input'), words.join(' '));
     words.fill('');
     await page.getByTestId('recovery-phrase-submit').click();
