@@ -5,11 +5,13 @@
     import Login from '#lib/components/ConnectButtons/Login.svelte';
     import ProtectionBadge from '#lib/components/Settings/ProtectionBadge.svelte';
     import RuleList from '#lib/components/Settings/RuleList.svelte';
+    import SetupWizard from '#lib/components/Setup/SetupWizard.svelte';
     import { describeCode, describeState, truncateHash } from '#lib/components/Settings/labels.js';
 
     let contractId = $derived(wallet.contractAddress);
     let state = $derived(accountStatus.state);
-    let setupStarted = $derived(contractId ? isSetupStarted(contractId) : false);
+    // localStorage isn't reactive: reading `state` re-checks the flag after each refresh.
+    let setupStarted = $derived(contractId && state ? isSetupStarted(contractId) : false);
     let description = $derived(state ? describeState(state, setupStarted) : null);
     let code = $derived(state ? describeCode(state) : null);
     let hasRecoveryRule = $derived(
@@ -75,9 +77,11 @@
             </p>
         {/if}
 
-        {#if state.kind === 'passkey-only' || state.kind === 'recovery-added' || state.kind === 'needs-repair'}
-            <!-- Task 7: the setup wizard goes here (start for passkey-only, resume for recovery-added, repair for needs-repair). -->
-            <section data-testid="setup-action-area"></section>
+        {#if state.kind !== 'unrecognized'}
+            <!-- Mounted for protected too, so the wizard can show its last screen; it draws nothing otherwise. -->
+            <section data-testid="setup-action-area">
+                <SetupWizard />
+            </section>
         {/if}
     {/if}
 </div>

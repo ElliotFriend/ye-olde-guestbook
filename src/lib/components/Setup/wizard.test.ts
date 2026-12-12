@@ -1,0 +1,221 @@
+import { describe, expect, it } from 'vitest';
+import type { AccountState } from '#lib/stellar/pq/accountState.js';
+import {
+    LOST_PHRASE_PLAN,
+    checkConfirmation,
+    hasInChain,
+    matchesRecoveryRule,
+    pickConfirmationIndexes,
+    planFor,
+    stepFits,
+} from './wizard.js';
+
+const PHRASE = Array.from({ length: 24 }, (_, i) => `word${i}`).join(' ');
+
+const kd = (n: number) => new Uint8Array(34).fill(n);
+
+describe('pickConfirmationIndexes', () => {
+    it('returns 3 distinct, sorted indexes in range', () => {
+        for (let run = 0; run < 200; run++) {
+            const idx = pickConfirmationIndexes(3, 24);
+            expect(idx).toHaveLength(3);
+            expect(new Set(idx).size).toBe(3);
+            expect([...idx].sort((a, b) => a - b)).toEqual(idx);
+            for (const i of idx) {
+                expect(Number.isInteger(i)).toBe(true);
+                expect(i).toBeGreaterThanOrEqual(0);
+                expect(i).toBeLessThan(24);
+            }
+        }
+    });
+
+    it('covers the whole range over many runs', () => {
+        const seen = new Set<number>();
+        for (let run = 0; run < 500; run++)
+            pickConfirmationIndexes(3, 24).forEach((i) => seen.add(i));
+        expect(seen.size).toBe(24);
+    });
+
+    it('rejects a count larger than the word count', () => {
+        expect(() => pickConfirmationIndexes(5, 4)).toThrow(RangeError);
+    });
+});
+
+describe('checkConfirmation', () => {
+    it('accepts the right words', () => {
+        expect(checkConfirmation(PHRASE, [0, 5, 23], ['word0', 'word5', 'word23'])).toBe(true);
+    });
+
+    it('tolerates case and surrounding whitespace', () => {
+        expect(checkConfirmation(PHRASE, [1, 2, 3], ['  WORD1 ', 'Word2', '\tword3\n'])).toBe(true);
+        expect(checkConfirmation(`  ${PHRASE.toUpperCase()}  `, [1], ['word1'])).toBe(true);
+    });
+
+    it('rejects a wrong word', () => {
+        expect(checkConfirmation(PHRASE, [0, 5, 23], ['word0', 'word6', 'word23'])).toBe(false);
+    });
+
+    it('rejects an empty answer or a missing answer', () => {
+        expect(checkConfirmation(PHRASE, [0, 1, 2], ['word0', '', 'word2'])).toBe(false);
+        expect(checkConfirmation(PHRASE, [0, 1, 2], ['word0', 'word1'])).toBe(false);
+    });
+
+    it('rejects an index outside the phrase', () => {
+        expect(checkConfirmation(PHRASE, [24], [''])).toBe(false);
+    });
+});
+
+describe('planFor', () => {
+    it('legacy passkey-only: five steps', () => {
+        expect(planFor({ kind: 'passkey-only', code: 'legacy' })).toEqual([
+            'derive',
+            'code',
+            'phrase',
+            'recovery',
+            'signer',
+        ]);
+    });
+
+    it('current passkey-only: four steps', () => {
+        expect(planFor({ kind: 'passkey-only', code: 'current' })).toEqual([
+            'derive',
+            'phrase',
+            'recovery',
+            'signer',
+        ]);
+    });
+
+    it('recovery-added: derive, enter the phrase, signer', () => {
+        expect(
+            planFor({ kind: 'recovery-added', recoveryRuleId: 1, recoveryKeyData: kd(1) }),
+        ).toEqual(['derive', 'enter-phrase', 'signer']);
+    });
+
+    it('signer without recovery: phrase, then the dual-signed repair', () => {
+        expect(
+            planFor({
+                kind: 'needs-repair',
+                problem: 'signer-without-recovery',
+                signingKeyData: kd(2),
+            }),
+        ).toEqual(['phrase', 'repair-recovery']);
+    });
+
+    it('multiple recovery rules: keep one, then the signer if there is none', () => {
+        const rules = [
+            { id: 1, keyData: kd(1) },
+            { id: 2, keyData: kd(2) },
+        ];
+        expect(
+            planFor({
+                kind: 'needs-repair',
+                problem: 'multiple-recovery-rules',
+                recoveryRules: rules,
+                signingKeyData: kd(3),
+            }),
+        ).toEqual(['keep-recovery']);
+        expect(
+            planFor({
+                kind: 'needs-repair',
+                problem: 'multiple-recovery-rules',
+                recoveryRules: rules,
+                signingKeyData: null,
+            }),
+        ).toEqual(['keep-recovery', 'derive', 'signer']);
+    });
+
+    it('nothing to do for protected or unrecognized', () => {
+        expect(
+            planFor({
+                kind: 'protected',
+                recoveryRuleId: 1,
+                recoveryKeyData: kd(1),
+                signingKeyData: kd(2),
+            }),
+        ).toBeNull();
+        expect(planFor({ kind: 'unrecognized', reason: 'x' })).toBeNull();
+    });
+
+    it('lost phrase plan removes the rule before showing a new phrase', () => {
+        expect(LOST_PHRASE_PLAN).toEqual([
+            'derive',
+            'remove-recovery',
+            'phrase',
+            'recovery',
+            'signer',
+        ]);
+    });
+});
+
+describe('stepFits', () => {
+    const legacy: AccountState = { kind: 'passkey-only', code: 'legacy' };
+    const current: AccountState = { kind: 'passkey-only', code: 'current' };
+    const added: AccountState = {
+        kind: 'recovery-added',
+        recoveryRuleId: 1,
+        recoveryKeyData: kd(1),
+    };
+
+    it('matches each step to the state it starts from', () => {
+        expect(stepFits('code', legacy)).toBe(true);
+        expect(stepFits('phrase', current)).toBe(true);
+        expect(stepFits('phrase', legacy)).toBe(false);
+        expect(stepFits('recovery', current)).toBe(true);
+        expect(stepFits('recovery', added)).toBe(false);
+        expect(stepFits('signer', added)).toBe(true);
+        expect(stepFits('signer', current)).toBe(false);
+        expect(stepFits('enter-phrase', added)).toBe(true);
+        expect(stepFits('remove-recovery', added)).toBe(true);
+        expect(stepFits('derive', legacy)).toBe(true);
+        expect(
+            stepFits('repair-recovery', {
+                kind: 'needs-repair',
+                problem: 'signer-without-recovery',
+                signingKeyData: kd(2),
+            }),
+        ).toBe(true);
+    });
+});
+
+describe('matchesRecoveryRule', () => {
+    it('compares with the recovery rule, or any of several', () => {
+        const added: AccountState = {
+            kind: 'recovery-added',
+            recoveryRuleId: 1,
+            recoveryKeyData: kd(1),
+        };
+        expect(matchesRecoveryRule(added, kd(1))).toBe(true);
+        expect(matchesRecoveryRule(added, kd(2))).toBe(false);
+        const multiple: AccountState = {
+            kind: 'needs-repair',
+            problem: 'multiple-recovery-rules',
+            recoveryRules: [
+                { id: 1, keyData: kd(1) },
+                { id: 2, keyData: kd(2) },
+            ],
+            signingKeyData: null,
+        };
+        expect(matchesRecoveryRule(multiple, kd(2))).toBe(true);
+        expect(matchesRecoveryRule(multiple, kd(3))).toBe(false);
+        expect(matchesRecoveryRule({ kind: 'passkey-only', code: 'current' }, kd(1))).toBe(false);
+        expect(matchesRecoveryRule(null, kd(1))).toBe(false);
+    });
+});
+
+describe('hasInChain', () => {
+    class Marker extends Error {}
+
+    it('finds an error class anywhere in the cause chain', () => {
+        const err = new Error('outer', { cause: new Error('mid', { cause: new Marker('x') }) });
+        expect(hasInChain(err, Marker)).toBe(true);
+        expect(hasInChain(new Marker('x'), Marker)).toBe(true);
+    });
+
+    it('is false when absent, and survives a cycle', () => {
+        const a = new Error('a') as Error & { cause?: unknown };
+        const b = new Error('b', { cause: a });
+        a.cause = b;
+        expect(hasInChain(a, Marker)).toBe(false);
+        expect(hasInChain('not an error', Marker)).toBe(false);
+    });
+});
