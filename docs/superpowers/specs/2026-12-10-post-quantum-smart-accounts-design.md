@@ -525,7 +525,8 @@ transaction.
   with no output (Derive runs both ceremonies), and neither (the fallback).
 - The `create()` output is held in memory only (`pendingSetup.ts`), zeroed
   after 120 s, on replace, for another account, and on disconnect. The wizard
-  takes it on the intro click, so Derive costs one prompt.
+  takes it on the intro click, so Derive costs one prompt if the intro is
+  clicked within 120 s.
 - The no-PRF fallback still offers the setup button. Derive fails before any
   transaction if the passkey can't produce PRF.
 
