@@ -1,0 +1,57 @@
+# End-to-end tests
+
+These drive the real app in Chromium with Playwright. A Chrome DevTools
+Protocol virtual authenticator stands in for the passkey, with the PRF
+extension turned on, so the post-quantum code runs in a real browser.
+
+## What they do
+
+`upgrade.spec.ts` has two tests. Each one starts with a PRF probe: it creates a
+throwaway credential, asserts with it, and fails (it does not skip) unless
+`get()` returns 32 bytes of PRF output. It also records whether `create()`
+returned PRF output (the `prf-at-create` annotation and a log line).
+
+1. **Upgrade, then dual signing.** Sign up (a passkey-only account on the
+   current code), run the setup wizard at `/settings`, post on `/sign`, and
+   donate 1 XLM. Each `/api/send` response gives a transaction hash, and
+   `helpers/chain.ts` reads that transaction from testnet RPC and asserts the
+   account's auth entry is signed by exactly two signers: the WebAuthn verifier
+   and the ML-DSA verifier. Then log out, log in, assert the login `get()` asked
+   for no `prf` extension, and post again.
+2. **Resume.** Run the wizard until the recovery rule has landed, reload during
+   the signer step, then resume from "Setup unfinished" by entering the
+   recovery phrase.
+
+When `scratchpad/spike/check-tx.py` exists (it is git-excluded), the dual
+signing check also runs it and asserts that both signatures verify offline.
+
+## Running
+
+```sh
+pnpm exec playwright install chromium   # once
+pnpm test:e2e
+```
+
+It is opt-in and local only; `pnpm test` doesn't run it. It needs:
+
+- the local `.env`, which `vite dev` loads (the dev guestbook contract and the
+  relayer key). The config starts `pnpm dev` on port 5199, or reuses a server
+  already running there.
+- testnet access. Expect several minutes per test.
+
+## What it touches
+
+- Testnet: two new smart accounts per run, funded by Friendbot through the
+  app's signup, plus their setup transactions, three guestbook posts on the
+  dev guestbook in `.env`, and a 1 XLM donation.
+- The relayer, through `/api/send`.
+- `scratchpad/phase3-e2e-check-tx/`, where `check-tx.py` writes its working
+  files.
+
+## Secrets
+
+The recovery phrase is on screen during setup, so traces, videos, and
+screenshots are off in `playwright.config.ts`. The tests never log phrase words
+or PRF bytes: phrase words are typed with `typeSecret`, which keeps them out of
+Playwright's step log, and the authenticator helpers record only extension
+names, booleans, and lengths.
