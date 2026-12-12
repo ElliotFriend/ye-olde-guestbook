@@ -69,6 +69,14 @@ async function signUp(page: Page) {
     const failed = page.getByText('Something went wrong signing up');
     await expect(menu.or(failed).first()).toBeVisible({ timeout: TX_TIMEOUT });
     await expect(failed, 'Signup failed').toBeHidden();
+
+    // Signup with PRF opens the wizard on its intro. Leave without clicking (a
+    // full load drops signup's PRF output), so the account stays passkey-only
+    // and these tests run the upgrade flow with two Derive ceremonies.
+    await expect(page.getByTestId('setup-intro')).toBeVisible({ timeout: 2 * 60_000 });
+    await expect(page).toHaveURL(/\/settings$/);
+    await page.goto('/');
+    await expect(menu).toBeVisible({ timeout: 2 * 60_000 });
 }
 
 async function openAccountMenu(page: Page) {

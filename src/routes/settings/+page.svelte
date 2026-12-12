@@ -1,4 +1,7 @@
 <script lang="ts">
+    import { page } from '$app/state';
+    import { goto } from '$app/navigation';
+    import { resolve } from '$app/paths';
     import { wallet } from '#lib/state/UserState.svelte.js';
     import { accountStatus, isSetupStarted } from '#lib/state/AccountStatus.svelte.js';
     import { accountContext } from '#lib/stellar/smartAccountClient.js';
@@ -6,19 +9,62 @@
     import ProtectionBadge from '#lib/components/Settings/ProtectionBadge.svelte';
     import RuleList from '#lib/components/Settings/RuleList.svelte';
     import SetupWizard from '#lib/components/Setup/SetupWizard.svelte';
-    import { describeCode, describeState, truncateHash } from '#lib/components/Settings/labels.js';
+    import {
+        NO_PRF_FALLBACK_DETAIL,
+        describeCode,
+        describeState,
+        truncateHash,
+    } from '#lib/components/Settings/labels.js';
+    import { clearPendingFirstPrf } from '#lib/state/pendingSetup.js';
 
     let contractId = $derived(wallet.contractAddress);
-    let state = $derived(accountStatus.state);
-    // localStorage isn't reactive: reading `state` re-checks the flag after each refresh.
-    let setupStarted = $derived(contractId && state ? isSetupStarted(contractId) : false);
-    let description = $derived(state ? describeState(state, setupStarted) : null);
-    let code = $derived(state ? describeCode(state) : null);
+    let accountState = $derived(accountStatus.state);
+    // localStorage isn't reactive: reading `accountState` re-checks the flag after each refresh.
+    let setupStarted = $derived(contractId && accountState ? isSetupStarted(contractId) : false);
+    let description = $derived(accountState ? describeState(accountState, setupStarted) : null);
+    let code = $derived(accountState ? describeCode(accountState) : null);
     let hasRecoveryRule = $derived(
-        state?.kind === 'protected' ||
-            state?.kind === 'recovery-added' ||
-            (state?.kind === 'needs-repair' && state.problem === 'multiple-recovery-rules'),
+        accountState?.kind === 'protected' ||
+            accountState?.kind === 'recovery-added' ||
+            (accountState?.kind === 'needs-repair' &&
+                accountState.problem === 'multiple-recovery-rules'),
     );
+
+    // Signup sends a PRF-capable passkey here with `?setup=1`.
+    let setupRequested = $derived(page.url.searchParams.get('setup') === '1');
+    let handledSetupHref: string | null = null;
+    // The account `?setup=1` opened the wizard for, kept after the URL drops it.
+    let openedFromSignupFor = $state<string | null>(null);
+    let setupArea = $state<HTMLElement>();
+    // Shown to a current-code passkey-only account that hasn't begun setup:
+    // after signup without PRF, or before the user tries the wizard.
+    let showFallback = $derived(
+        accountState?.kind === 'passkey-only' &&
+            accountState.code === 'current' &&
+            !setupStarted &&
+            openedFromSignupFor !== contractId,
+    );
+
+    // Acts on `?setup=1` once the account has a classified state, then drops it
+    // from the URL so a reload doesn't reopen the wizard. The wizard still
+    // opens on its intro; this brings it into view. Any other state has no use
+    // for signup's PRF output, so it is zeroed. An effect because it syncs with
+    // things outside Svelte: the URL, the scroll position, and pendingSetup.
+    $effect(() => {
+        if (!setupRequested || !accountState || page.url.href === handledSetupHref) return;
+        handledSetupHref = page.url.href;
+        if (accountState.kind === 'passkey-only' || accountState.kind === 'recovery-added') {
+            openedFromSignupFor = contractId;
+            setupArea?.scrollIntoView({ block: 'start' });
+        } else {
+            clearPendingFirstPrf();
+        }
+        void goto(resolve('/settings'), {
+            replace: true,
+            shallow: true,
+            state: page.state,
+        });
+    });
 </script>
 
 <div class="max-w-2xl mx-auto space-y-6">
@@ -27,7 +73,7 @@
     {#if !contractId}
         <p>Log in to see the security settings for your account.</p>
         <Login />
-    {:else if accountStatus.loading && !state}
+    {:else if accountStatus.loading && !accountState}
         <p>Reading your account...</p>
     {:else if accountStatus.error}
         <div class="space-y-2">
@@ -39,13 +85,16 @@
                 Try again
             </button>
         </div>
-    {:else if state && description}
+    {:else if accountState && description}
         <section class="space-y-2">
             <h2 class="h4">Protection status</h2>
-            <ProtectionBadge {state} {setupStarted} />
+            <ProtectionBadge state={accountState} {setupStarted} />
             {#each description.details as detail (detail)}
                 <p>{detail}</p>
             {/each}
+            {#if showFallback}
+                <p data-testid="no-prf-fallback">{NO_PRF_FALLBACK_DETAIL}</p>
+            {/if}
         </section>
 
         {#if code}
@@ -60,12 +109,12 @@
             </section>
         {/if}
 
-        {#if state.kind !== 'unrecognized'}
+        {#if accountState.kind !== 'unrecognized'}
             <section class="space-y-2">
                 <h2 class="h4">Rules and signers</h2>
                 <RuleList
                     rules={accountStatus.rules}
-                    {state}
+                    state={accountState}
                     context={accountContext(contractId)}
                 />
             </section>
@@ -80,9 +129,9 @@
             </p>
         {/if}
 
-        {#if state.kind !== 'unrecognized'}
+        {#if accountState.kind !== 'unrecognized'}
             <!-- Mounted for protected too, so the wizard can show its last screen; it draws nothing otherwise. -->
-            <section data-testid="setup-action-area">
+            <section data-testid="setup-action-area" bind:this={setupArea}>
                 <SetupWizard />
             </section>
         {/if}

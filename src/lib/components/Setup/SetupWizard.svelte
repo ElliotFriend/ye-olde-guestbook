@@ -6,11 +6,14 @@
     only allows a passkey prompt right after a click). After each engine step
     it looks at the state the step returned, not at whether it resolved, to
     pick the next screen. It never holds a recovery phrase: that lives only in
-    RecoveryPhraseStep, which hands up key_data.
+    RecoveryPhraseStep, which hands up key_data. After signup, the intro button
+    takes signup's PRF output and runs Derive with it at once, so the secret
+    never waits on screen and Derive needs only one more prompt.
 -->
 <script lang="ts">
     import LoaderCircle from '@lucide/svelte/icons/loader-circle';
     import { wallet } from '#lib/state/UserState.svelte.js';
+    import { takePendingFirstPrf } from '#lib/state/pendingSetup.js';
     import {
         accountStatus,
         clearSetupStarted,
@@ -64,6 +67,10 @@
     const MOVED =
         'Your account changed while that step ran, so setup starts again from where the account now stands.';
     const SWITCHED = 'You switched accounts, so setup stopped. Start again to set up this account.';
+
+    /** The Derive body while it runs with signup's PRF output as the first derivation. */
+    const DERIVE_AFTER_SIGNUP =
+        "Your passkey asks once more. Setup derives your post-quantum key again and checks that it matches the one from signup, so a passkey that can't produce it reliably is caught before anything is submitted.";
 
     const STEPS: Record<StepId, { title: string; body: string; button?: string }> = {
         derive: {
@@ -135,6 +142,9 @@
     let notice = $state<string | null>(null);
     let refreshing = $state(false);
     let phraseWorking = $state(false);
+    // True only while Derive runs with signup's PRF output. The output itself
+    // is never component state.
+    let derivingWithSignupPrf = $state(false);
 
     let step = $derived(plan ? plan[index] : null);
     let walletChanged = $derived(plan !== null && contractId !== flowContractId);
@@ -201,6 +211,12 @@
                 waiting = true;
             },
         };
+        // Taken on this click, not on mount; null unless signup just handed one over.
+        let first = takePendingFirstPrf(id);
+        if (first && next[0] !== 'derive') {
+            first.fill(0);
+            first = null;
+        }
         flowContractId = id;
         clearKeys();
         error = null;
@@ -209,6 +225,18 @@
         plan = next;
         markSetupStarted(id);
         void accountStatus.refresh();
+        if (first) void deriveWithSignupPrf(first);
+    }
+
+    /** Run Derive at once with signup's PRF output; zero it however that ends. */
+    async function deriveWithSignupPrf(first: Uint8Array) {
+        derivingWithSignupPrf = true;
+        try {
+            await runStep((d) => deriveKey(d, first));
+        } finally {
+            first.fill(0);
+            derivingWithSignupPrf = false;
+        }
     }
 
     /** Back to the intro, which reads the account's state afresh. */
@@ -294,7 +322,7 @@
         }
     }
 
-    /** Signup (a later task) will pass its first PRF output as `first`. */
+    /** `first` is signup's PRF output, when there is one; deriveStableSigningKey zeroes it. */
     async function deriveKey(d: SetupDeps, first?: Uint8Array): Promise<null> {
         const { keyData } = await deriveStableSigningKey(d, first);
         signingKeyData = keyData;
@@ -386,7 +414,11 @@
                 <div class="space-y-1">
                     <p class="text-sm opacity-80" data-testid="setup-step-progress">{progress}</p>
                     <h2 class="h4">{info.title}</h2>
-                    <p>{info.body}</p>
+                    <p>
+                        {step === 'derive' && derivingWithSignupPrf
+                            ? DERIVE_AFTER_SIGNUP
+                            : info.body}
+                    </p>
                 </div>
 
                 {#if step === 'phrase'}
