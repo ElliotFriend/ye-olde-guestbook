@@ -257,6 +257,38 @@ describe('readAllRules', () => {
         const kit = kitWith(liveAt(0, 40), 2);
         expect((await readAllRules(kit)).map((r) => r.id)).toEqual([0, 40]);
     });
+    it('reads exactly 64 consecutive gaps, and throws at 65', async () => {
+        expect((await readAllRules(kitWith(liveAt(0, 65), 2))).map((r) => r.id)).toEqual([0, 65]);
+        await expect(readAllRules(kitWith(liveAt(0, 66), 2))).rejects.toThrow(/found 1 of 2/);
+    });
+    it('rescans when a rule is added during the scan', async () => {
+        const live = [0, 2];
+        let scanned = false;
+        const counts = [2, 3, 3];
+        const count = vi.fn(async () => counts.shift() ?? 3);
+        const get = vi.fn(async (id: number) => {
+            // The new rule lands (at ID 3) after the first count read.
+            if (!scanned && id === 2) {
+                scanned = true;
+                live.push(3);
+            }
+            if (!live.includes(id)) throw notFound();
+            return { result: rule0({ id }) };
+        });
+        const kit = { rules: { count, get } } as never;
+        expect((await readAllRules(kit)).map((r) => r.id)).toEqual([0, 2, 3]);
+        expect(count).toHaveBeenCalledTimes(3);
+    });
+    it('throws when the count never settles', async () => {
+        let n = 1;
+        const kit = {
+            rules: {
+                count: vi.fn(async () => n++),
+                get: vi.fn(async (id: number) => ({ result: rule0({ id }) })),
+            },
+        } as never;
+        await expect(readAllRules(kit)).rejects.toThrow(/kept changing/);
+    });
     it('throws instead of guessing when count rules never turn up', async () => {
         // A rule removed between the count and the scan, or a far larger gap.
         const kit = kitWith(liveAt(0), 2);

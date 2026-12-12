@@ -81,18 +81,14 @@ function isRuleNotFound(err: unknown): boolean {
  */
 const MAX_CONSECUTIVE_GAPS = 64;
 
-/**
- * Reads rule IDs from 0 up until it has found `count` rules. The count is the
- * number of live rules, not the next ID (on testnet it drops from 2 to 1 after
- * a remove, and the next rule still gets a new, higher ID), so a deleted rule
- * leaves a gap and live rules can sit at IDs at or above the count. Only
- * "context rule not found" means an ID is absent; any other error aborts, and
- * so does a run of gaps too long to be real. Not `kit.rules.list()`: it gives
- * up after three misses, treats transient errors as misses, and drops expired
- * rules, any of which could hide a recovery rule.
- */
-export async function readAllRules(kit: Pick<SmartAccountKit, 'rules'>): Promise<ContextRule[]> {
-    const count = Number(await kit.rules.count());
+/** Scans that may see the count change before `readAllRules` gives up. */
+const MAX_SCAN_ATTEMPTS = 3;
+
+/** Reads IDs from 0 until `count` rules are found. */
+async function scanRules(
+    kit: Pick<SmartAccountKit, 'rules'>,
+    count: number,
+): Promise<ContextRule[]> {
     const rules: ContextRule[] = [];
     let gaps = 0;
     for (let id = 0; rules.length < count; id++) {
@@ -111,6 +107,32 @@ export async function readAllRules(kit: Pick<SmartAccountKit, 'rules'>): Promise
         }
     }
     return rules;
+}
+
+/**
+ * Reads rule IDs from 0 up until it has found `count` rules. The count is the
+ * number of live rules, not the next ID (on testnet it drops from 2 to 1 after
+ * a remove, and the next rule still gets a new, higher ID), so a deleted rule
+ * leaves a gap and live rules can sit at IDs at or above the count. Only
+ * "context rule not found" means an ID is absent; any other error aborts, and
+ * so does a run of gaps too long to be real. The count is read again after the
+ * scan, and a change means a rescan: up to three scans, then it throws. Not
+ * `kit.rules.list()`: it gives up after three misses, treats transient errors
+ * as misses, and drops expired rules, any of which could hide a recovery rule.
+ */
+export async function readAllRules(kit: Pick<SmartAccountKit, 'rules'>): Promise<ContextRule[]> {
+    let count = Number(await kit.rules.count());
+    for (let attempt = 1; attempt <= MAX_SCAN_ATTEMPTS; attempt++) {
+        const rules = await scanRules(kit, count);
+        // A rule added mid-scan can sit above where the scan stopped, so the
+        // result only counts if the count held still across the whole scan.
+        const after = Number(await kit.rules.count());
+        if (after === count) return rules;
+        count = after;
+    }
+    throw new Error(
+        "Couldn't read this account's rules: their number kept changing while they were read.",
+    );
 }
 
 const unrecognized = (reason: string): AccountState => ({ kind: 'unrecognized', reason });
