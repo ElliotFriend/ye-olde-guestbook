@@ -362,7 +362,8 @@ first of the two derivations.
 3. **It picks one of three branches**
    ([`Signup.svelte`](../../src/lib/components/ConnectButtons/Signup.svelte)):
    - **Output at `create()`.** The output is held in memory for the wizard, and
-     signup navigates to `/settings?setup=1`.
+     signup navigates to `/settings?setup=1`. Both happen only if the kit is
+     still connected to the new account; see below.
    - **PRF enabled, no output.** Some providers say PRF works but return
      nothing until a `get()`. Nothing is held. Signup still goes to
      `/settings?setup=1`, and Derive runs both ceremonies, as in the upgrade
@@ -379,17 +380,30 @@ IndexedDB, or the URL. It is zeroed when:
 
 - the wizard takes it for another account,
 - a newer output replaces it,
-- 120 seconds pass,
+- 120 seconds of wall-clock time pass (a timer clears it, and taking it checks
+  the clock too, since a page frozen in the back-forward cache or throttled in
+  a background tab can delay the timer),
+- the page is hidden or unloaded (`pagehide`),
 - the user logs out (the wallet's disconnect event clears it), or
 - `/settings?setup=1` lands on an account that can't use it.
+
+The kit connects the new account before Friendbot funding runs, so a logout
+during funding would find nothing to clear yet. Signup checks that the kit
+still holds the new account before it hands the output over. If it doesn't,
+signup zeroes the output and stays put, and an output held for another signup
+is left alone.
 
 Taking it returns it once. The wizard takes it on the click of the intro
 button, not when the page mounts, so the secret never sits in component state
 while the intro is open. Until that click it waits in module memory, for up to
 120 seconds.
 If the plan starts with Derive, Derive runs in that same click with the held
-output as its first derivation and asks for one passkey prompt, not two. The
-output is zeroed afterwards however Derive ends. If that Derive fails, the
+output as its first derivation and asks for one passkey prompt, not two. If
+that prompt's key doesn't match the one from `create()`, Derive falls back once
+to its normal two ceremonies and checks those instead, so a provider whose
+`create()` and `get()` outputs differ isn't written off as unstable. Only a
+mismatch between those two `get()` calls stops setup. The held output is
+zeroed afterwards however Derive ends. If Derive fails for another reason, the
 retry button runs the normal two-ceremony Derive from a fresh click.
 
 ### Prompts
@@ -397,9 +411,10 @@ retry button runs the normal two-ceremony Derive from a fresh click.
 A PRF signup is four passkey prompts: one at `create()`, then Derive (one),
 the recovery rule (one), and the ML-DSA signer (one). The wizard's intro says
 "Expect about four passkey prompts, or three right after signup", counting only
-the prompts it asks for. "Three" holds only when the hand-off happened: it is
-four on the PRF-enabled, no-output branch, and when the intro is clicked after
-the 120-second window. The browser test measures the Derive part: exactly one
+the prompts it asks for. "Three" holds only when the hand-off happened and the
+keys matched: it is four on the PRF-enabled, no-output branch, and when the
+intro is clicked after the 120-second window, and five when the hand-off's
+keys don't match and Derive falls back. The browser test measures the Derive part: exactly one
 `credentials.get` after signup, and two when setup is abandoned and resumed.
 The recovery rule and signer prompts follow the upgrade flow's counts and
 aren't tallied separately by that test.
@@ -440,11 +455,13 @@ Two things this doesn't cover:
   [probe](#prf-on-real-providers). Nobody has signed up end to end with
   1Password, Google Password Manager, iCloud Keychain, or a YubiKey on Firefox
   yet. That checklist is manual.
-- **Safari.** Safari wants a user click right before a passkey prompt. Derive's
-  first derivation runs some async work (deriving the public key from the held
-  output) between the intro click and the `get()` call. Chromium doesn't mind.
-  Safari might. If it refuses, the user sees a dismissed-prompt error, and the
-  retry runs two ceremonies, each from a fresh click.
+- **Safari.** Safari wants a user click right before a passkey prompt. Derive
+  asks for the passkey before it derives any key, so no ML-DSA key generation
+  sits between the intro click and the `get()` call. Nobody has tried it in
+  Safari. If the hand-off's keys don't match, the fallback's two prompts follow
+  key generation, not a fresh click, and Safari might refuse them. Then the
+  user sees a dismissed-prompt error, and the retry runs two ceremonies from a
+  fresh click.
 
 > [!NOTE]
 > Until recovery ships (phase 5), an upgraded account that loses its passkey is
@@ -721,8 +738,11 @@ browser test checks the first case: after the failed attempt the badge still
 reads "Not post-quantum protected", also after a reload, and no request reached
 the relayer. Either way the badge doesn't change: setup counts as started only
 once Derive succeeds or a step is about to submit a transaction. The copy is
-hidden once setup has started in this browser, and for the account `?setup=1`
-just opened the wizard for, since that passkey has PRF.
+hidden once setup has started in this browser, and for the account signup just
+handed to the wizard, since signup only does that for a passkey that reported
+PRF. The hand-off is marked by page state on signup's navigation, which names
+the new account, so a bookmarked or replayed `/settings?setup=1` still shows
+the copy.
 
 Two limits to be plain about. This passkey stays P-256 only, and the badge says
 so; saying so is part of the lesson. And the fallback is only exercised with the
@@ -874,6 +894,11 @@ What this means for the guestbook:
 
 - **New users** on 1Password or Google Password Manager get PRF output at
   `create()`, so signup can count that as the first of its two derivations.
+  Whether that output equals a later `get()`'s on these providers is
+  unverified: the probe compared two runs of the same call, and only the
+  browser test's virtual authenticator showed `create()` and `get()` agree. If
+  they differ, Derive falls back to two `get()` ceremonies, so the cost is one
+  extra prompt, not a failed setup.
 - **Existing users can't all upgrade.** Whether a passkey made without PRF can
   produce it later depends on the provider: Google's and the security key's
   could, 1Password's couldn't. A 1Password user with an existing guestbook
