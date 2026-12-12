@@ -129,10 +129,17 @@ export interface PendingSubmit {
     from: string;
 }
 
-/** A read of the account, and the lowest ledger any part of the read reported. */
+/**
+ * A read of the account. Its parts can come from different RPC nodes, so it
+ * carries the lowest ledger any part reported (`ledger`: every part saw at
+ * least this, so it gates freshness and expiry) and the highest
+ * (`highestLedger`: a change the read shows landed at or before it, so it
+ * raises the floor).
+ */
 export interface StateRead {
     state: AccountState;
     ledger: number;
+    highestLedger: number;
 }
 
 export interface SetupDeps {
@@ -290,11 +297,17 @@ function storagePendingStore(storage: Storage, key: string): SetupDeps['pending'
 }
 
 /**
+ * In-memory floors by storage key, for the whole page: a new `createSetupDeps`
+ * (each wizard start) still sees a floor that localStorage refused to keep.
+ */
+const memoryFloors = new Map<string, number>();
+
+/**
  * The floor in localStorage, with an in-memory copy that never goes down. A
  * refused write keeps the in-memory one, so this page still holds the floor.
  */
 function storageFloor(storage: Storage | undefined, key: string): SetupDeps['floor'] {
-    let kept = 0;
+    const kept = () => memoryFloors.get(key) ?? 0;
     const stored = () => {
         try {
             const n = Number(storage?.getItem(key) ?? 0);
@@ -304,10 +317,10 @@ function storageFloor(storage: Storage | undefined, key: string): SetupDeps['flo
         }
     };
     return {
-        get: () => Math.max(kept, stored()),
+        get: () => Math.max(kept(), stored()),
         raise(ledger) {
-            if (ledger <= Math.max(kept, stored())) return;
-            kept = ledger;
+            if (ledger <= Math.max(kept(), stored())) return;
+            memoryFloors.set(key, ledger);
             try {
                 storage?.setItem(key, String(ledger));
             } catch {
@@ -369,6 +382,7 @@ export function createSetupDeps(
             return {
                 state: classifyAccount(rules, code.wasmHash, ctx),
                 ledger: Math.min(reads.lowestLedger(), code.ledger),
+                highestLedger: Math.max(reads.highestLedger(), code.ledger),
             };
         },
         async latestLedger() {
@@ -539,15 +553,17 @@ async function readFresh(
 
 /**
  * Polls until the account moves off `marker.from` (returns the new state and
- * raises the floor to that read's ledger) or a read at a ledger past the
- * signed entry's expiry still shows no move (returns null). A read below the
- * floor says nothing either way and is skipped. Read errors are reported and
+ * raises the floor to that read's highest ledger) or a read at a ledger past
+ * the signed entry's expiry still shows no move (returns null). A read below
+ * the floor says nothing either way and is skipped; `MAX_STALE_READS` of them
+ * in a row throw `StaleReadError` and leave the marker. Read errors are reported and
  * polling goes on: a flaky RPC must not unblock a retry early. A wallet
  * switch throws `WalletChangedError` and leaves the marker in place, since
  * another account's rules say nothing about whether this submit landed.
  */
 async function waitForMove(deps: SetupDeps, marker: PendingSubmit): Promise<AccountState | null> {
     deps.onWaiting?.();
+    let belowFloor = 0;
     for (;;) {
         await deps.sleep(POLL_INTERVAL_MS);
         let read: StateRead;
@@ -558,9 +574,13 @@ async function waitForMove(deps: SetupDeps, marker: PendingSubmit): Promise<Acco
             deps.onPollError?.(err);
             continue;
         }
-        if (read.ledger < deps.floor.get()) continue;
+        if (read.ledger < deps.floor.get()) {
+            if (++belowFloor >= MAX_STALE_READS) throw new StaleReadError();
+            continue;
+        }
+        belowFloor = 0;
         if (stateFingerprint(read.state) !== marker.from) {
-            deps.floor.raise(read.ledger);
+            deps.floor.raise(read.highestLedger);
             return read.state;
         }
         // Every part of the read saw this ledger or later, so an entry that
@@ -580,7 +600,7 @@ async function readSettledState(deps: SetupDeps): Promise<AccountState> {
     const read = await readFresh(deps);
     if (!marker) return read.state;
     if (stateFingerprint(read.state) !== marker.from) {
-        deps.floor.raise(read.ledger);
+        deps.floor.raise(read.highestLedger);
         deps.pending.clear();
         return read.state;
     }

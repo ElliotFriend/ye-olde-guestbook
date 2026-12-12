@@ -203,6 +203,7 @@ describe('simulatedRuleReads', () => {
             'get_context_rules_count',
         ]);
         expect(reads.lowestLedger()).toBe(107);
+        expect(reads.highestLedger()).toBe(111);
     });
 
     it('passes on a simulation error that is not "rule not found"', async () => {

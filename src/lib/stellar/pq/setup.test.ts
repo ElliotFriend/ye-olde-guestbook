@@ -80,6 +80,8 @@ function fakeDeps(
     let ledger = 1000;
     const history: { ledger: number; state: AccountState }[] = [{ ledger: 0, state: initial }];
     const lags: number[] = [];
+    /** Per read: how far the freshest part of the read is ahead of its stalest part. */
+    const spreads: number[] = [];
     let floor = 0;
     let inFlight: { tx: Tx; pollsLeft: number } | null = null;
     let marker: PendingSubmit | null = null;
@@ -185,7 +187,9 @@ function fakeDeps(
                 inFlight = null;
             }
             const at = ledger - (lags.shift() ?? 0);
-            return { state: stateAt(at), ledger: at };
+            const highest = Math.min(ledger, at + (spreads.shift() ?? 0));
+            // The rules come from the freshest node; the code read from the stalest.
+            return { state: stateAt(highest), ledger: at, highestLedger: highest };
         },
         async latestLedger() {
             return ledger;
@@ -276,6 +280,10 @@ function fakeDeps(
         /** The next reads come from a node this many ledgers behind, one lag per read. */
         lagReads(...behind: number[]) {
             lags.push(...behind);
+        },
+        /** The next reads mix nodes: their freshest part is this many ledgers ahead of the stalest. */
+        spreadReads(...ahead: number[]) {
+            spreads.push(...ahead);
         },
         get waits() {
             return waits;
@@ -793,6 +801,53 @@ describe('read floor', () => {
         expect(f.marker).toBeNull();
     });
 
+    it('raises the floor to the freshest part of a read that saw a move, not its stalest', async () => {
+        // The removal lands in ledger 1000, but the submit reports a failure.
+        const f = fakeDeps(recoveryAdded(key(8), 1));
+        f.nextSubmit({ kind: 'land-then-throw' });
+        // The poll that sees the move mixes a node at 1001 (rules) with one at 996 (code).
+        f.lagReads(0, 5);
+        f.spreadReads(0, 5);
+        await expect(removeRecoveryRule(f.deps, 1)).resolves.toEqual(current);
+        expect(f.floor).toBe(1001);
+        // A later read from a node at 999 still shows the old rule: refused, never acted on.
+        f.lagReads(2);
+        await expect(addSigningKey(f.deps, key(5), key(8))).rejects.toBeInstanceOf(
+            UnexpectedAccountStateError,
+        );
+        expect(f.submitted.map((t) => t.op)).toEqual(['removeRule']);
+
+        // Same at step start: a mixed read that shows an earlier page's move.
+        const g = fakeDeps(current);
+        g.deps.pending.set({
+            step: 'addRecoveryRule',
+            expiresAfter: 1000 + EXPIRY + 1,
+            from: stateFingerprint(recoveryAdded(key(8), 1)),
+        });
+        g.lagReads(4);
+        g.spreadReads(4);
+        await addRecoveryRule(g.deps, key(9));
+        expect(g.submitted.map((t) => t.op)).toEqual(['addRecoveryRule']);
+        // The move read's freshest part was at 1000; the submit then landed there too.
+        expect(g.floor).toBe(1000);
+    });
+
+    it('waiting gives up after too many reads below the floor and keeps the marker', async () => {
+        const f = await afterRemoval();
+        const marker = {
+            step: 'addRecoveryRule',
+            expiresAfter: 1000 + EXPIRY + 1,
+            from: stateFingerprint(current),
+        };
+        f.deps.pending.set(marker);
+        // The start read is fresh; every poll after it comes from far behind.
+        f.lagReads(0, ...Array<number>(40).fill(500));
+        await expect(addRecoveryRule(f.deps, key(9))).rejects.toBeInstanceOf(StaleReadError);
+        expect(f.sleeps).toHaveLength(12);
+        expect(f.marker).toEqual(marker);
+        expect(f.submitted.map((t) => t.op)).toEqual(['removeRule']);
+    });
+
     it("decides expiry from the read's own ledger, not a separate latest-ledger call", async () => {
         const f = fakeDeps(current);
         f.deps.pending.set({
@@ -1092,6 +1147,27 @@ describe('createSetupDeps', () => {
         // Per account.
         const other = { ...ctx, contractId: 'COTHER' };
         expect(createSetupDeps(fakeKit('COTHER'), other, webAuthn, options).floor.get()).toBe(0);
+    });
+
+    it('keeps the in-memory floor across deps for the account when localStorage refuses it', () => {
+        vi.stubGlobal('window', {
+            localStorage: {
+                getItem: () => null,
+                setItem: () => {
+                    throw new Error('QuotaExceededError');
+                },
+                removeItem: () => undefined,
+            },
+        });
+        const id = 'CMEMORYFLOOR';
+        const other = { ...ctx, contractId: id };
+        createSetupDeps(fakeKit(id), other, webAuthn, options).floor.raise(800);
+        // A new start() builds new deps; the floor must still hold.
+        expect(createSetupDeps(fakeKit(id), other, webAuthn, options).floor.get()).toBe(800);
+        const another = { ...ctx, contractId: 'CANOTHER' };
+        expect(createSetupDeps(fakeKit('CANOTHER'), another, webAuthn, options).floor.get()).toBe(
+            0,
+        );
     });
 
     it('keeps the floor in memory when localStorage refuses it', () => {

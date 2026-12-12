@@ -5,8 +5,8 @@
 //
 // The kit's rule reads drop that ledger (`rules.count` returns only the value,
 // and `rules.get` simulates and decodes inside the kit), so these simulate the
-// same read-only calls directly and keep the lowest `latestLedger` any of them
-// reported. A failed simulation counts too: "rule not found" from a node that
+// same read-only calls directly and keep the lowest and highest `latestLedger`
+// any of them reported. A failed simulation counts too: "rule not found" from a node that
 // is behind is as stale as a rule it returns.
 // Takes everything as arguments, imports nothing from `$app/*` or the app's kit wrapper.
 import {
@@ -31,10 +31,12 @@ const READ_SOURCE = new Account(
     '0',
 );
 
-/** Rule reads for `readAllRules`, plus the lowest ledger they have reported so far. */
+/** Rule reads for `readAllRules`, plus the lowest and highest ledgers they have reported so far. */
 export interface LedgerTrackedRules extends RuleSource {
     /** The lowest `latestLedger` of every read so far; `Infinity` before the first. */
     lowestLedger(): number;
+    /** The highest `latestLedger` of every read so far; `-Infinity` before the first. */
+    highestLedger(): number;
 }
 
 type Simulator = Pick<rpc.Server, 'simulateTransaction'>;
@@ -50,6 +52,7 @@ export function simulatedRuleReads(
     networkPassphrase: string,
 ): LedgerTrackedRules {
     let lowest = Infinity;
+    let highest = -Infinity;
     const contract = new Contract(contractId);
 
     async function call(fn: string, ...args: xdr.ScVal[]): Promise<xdr.ScVal> {
@@ -59,6 +62,7 @@ export function simulatedRuleReads(
             .build();
         const sim = await server.simulateTransaction(tx);
         lowest = Math.min(lowest, sim.latestLedger);
+        highest = Math.max(highest, sim.latestLedger);
         if (rpc.Api.isSimulationError(sim)) {
             // Same message shape as the kit's, so `readAllRules` still spots
             // "context rule not found" (Error(Contract, #3000)) in it.
@@ -71,6 +75,7 @@ export function simulatedRuleReads(
 
     return {
         lowestLedger: () => lowest,
+        highestLedger: () => highest,
         rules: {
             async count() {
                 return Number(scValToNative(await call('get_context_rules_count')));
