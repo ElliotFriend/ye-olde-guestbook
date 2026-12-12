@@ -61,7 +61,7 @@ export function generateRecoveryPhrase(): string {
 }
 
 export async function deriveRecoverySeed(phrase: string, contractId: string): Promise<Uint8Array> {
-    const normalized = phrase.trim().split(/\s+/).join(' ');
+    const normalized = phrase.trim().toLowerCase().split(/\s+/).join(' ');
     if (
         normalized.split(' ').length !== RECOVERY_WORD_COUNT ||
         !validateMnemonic(normalized, wordlist)

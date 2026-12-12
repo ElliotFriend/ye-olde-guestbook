@@ -1,7 +1,10 @@
 import { fileURLToPath } from 'node:url';
 import { defineConfig } from 'vitest/config';
+import { svelte } from '@sveltejs/vite-plugin-svelte';
 
 export default defineConfig({
+    // Compiles runes in .svelte.ts modules.
+    plugins: [svelte()],
     resolve: {
         alias: [
             {

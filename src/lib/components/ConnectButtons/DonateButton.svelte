@@ -66,17 +66,15 @@
 </script>
 
 <Dialog>
-    <Dialog.Trigger class="w-full">
-        <button class="btn preset-tonal-surface w-full" disabled={isDonating}>
-            <span>
-                {#if isDonating}
-                    <LoaderCircle class="animate-spin" />
-                {:else}
-                    <HandHelping />
-                {/if}
-            </span>
-            <span>Send Donation</span>
-        </button>
+    <Dialog.Trigger class="btn preset-tonal-surface w-full" disabled={isDonating}>
+        <span>
+            {#if isDonating}
+                <LoaderCircle class="animate-spin" />
+            {:else}
+                <HandHelping />
+            {/if}
+        </span>
+        <span>Send Donation</span>
     </Dialog.Trigger>
     <Portal>
         <Dialog.Backdrop class="fixed inset-0 z-50 bg-surface-50-950/50 backdrop-blur-sm" />

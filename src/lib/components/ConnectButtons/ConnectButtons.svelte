@@ -1,5 +1,7 @@
 <script lang="ts">
     import { wallet } from '#lib/state/UserState.svelte.js';
+    // Imported here so it is listening before the silent reconnect below.
+    import '#lib/state/AccountStatus.svelte.js';
     import { account } from '#lib/stellar/smartAccountClient.js';
 
     import Settings from './Settings.svelte';

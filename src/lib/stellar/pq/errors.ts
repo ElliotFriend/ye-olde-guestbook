@@ -23,7 +23,7 @@ export function describeSigningError(err: unknown): { title: string; description
             return {
                 title: 'Passkey changed',
                 description:
-                    "This passkey no longer produces your account's post-quantum key, so nothing was submitted. Use the passkey you signed up with, or recover your account.",
+                    "This passkey no longer produces your account's post-quantum key, so nothing was submitted. Use the passkey you signed up with. Account recovery isn't in the app yet.",
             };
         }
 
@@ -47,4 +47,31 @@ export function describeSigningError(err: unknown): { title: string; description
     }
 
     return null;
+}
+
+const DISMISSAL_NAMES = ['NotAllowedError', 'AbortError'];
+
+/**
+ * Figure out if an error is simply the user dismissing the passkey prompt.
+ * This can present itself in a few different ways depending on the browser, and
+ * setup errors nest the `NotAllowedError` several levels deep, so this walks
+ * the whole `cause` chain (with a cycle guard).
+ *
+ * @param err - Any thrown value
+ * @returns True if the error or any of its causes is a prompt dismissal
+ */
+export function isPasskeyDismissal(err: unknown): boolean {
+    const seen = new Set<unknown>();
+    let current: unknown = err;
+
+    while (current && typeof current === 'object' && !seen.has(current)) {
+        seen.add(current);
+        const name = (current as { name?: unknown }).name;
+        if (typeof name === 'string' && DISMISSAL_NAMES.includes(name)) {
+            return true;
+        }
+        current = (current as { cause?: unknown }).cause;
+    }
+
+    return false;
 }

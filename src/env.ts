@@ -8,6 +8,7 @@ export const variables = defineEnvVars({
     PUBLIC_ACCOUNT_WASM_HASH: { public: true, static: true },
     PUBLIC_LEGACY_ACCOUNT_WASM_HASH: { public: true, static: true },
     PUBLIC_MLDSA_VERIFIER_ADDRESS: { public: true, static: true },
+    PUBLIC_RECOVERY_SCOPE_POLICY_ADDRESS: { public: true, static: true },
     // Optional: unset or empty means the bindings' own contract ID.
     PUBLIC_GUESTBOOK_CONTRACT_ID: {
         public: true,

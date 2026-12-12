@@ -15,13 +15,15 @@ import {
     WalletOwnershipError,
     WalletProvenanceError,
 } from 'smart-account-kit';
-import type { SignAndSubmitOptions } from 'smart-account-kit';
+import type { ContextRule, SignAndSubmitOptions } from 'smart-account-kit';
 import { startAuthentication, startRegistration } from '@simplewebauthn/browser';
 import { browser } from '$app/env';
 import { rpc } from '#lib/stellar/rpc.js';
 import { withPrf } from '#lib/stellar/pq/prf.js';
+import { isGuestbookMlDsaSigner } from '#lib/stellar/pq/mldsaSigner.js';
 import { createMlDsaCosigner } from '#lib/stellar/pq/cosigner.js';
 import { assertKitPatched } from '#lib/stellar/pq/kitPatched.js';
+import type { AccountContext } from '#lib/stellar/pq/accountState.js';
 
 export { describeSigningError } from '#lib/stellar/pq/errors.js';
 
@@ -32,6 +34,7 @@ import {
     PUBLIC_LEGACY_ACCOUNT_WASM_HASH,
     PUBLIC_MLDSA_VERIFIER_ADDRESS,
     PUBLIC_WEBAUTHN_VERIFIER_ADDRESS,
+    PUBLIC_RECOVERY_SCOPE_POLICY_ADDRESS,
     PUBLIC_NATIVE_TOKEN_CONTRACT,
 } from '$app/env/public';
 
@@ -40,20 +43,44 @@ const cosignAuthEntry = createMlDsaCosigner({
     getContextRule: async (id) => (await account.rules.get(id)).result,
 });
 
+/** True when rule 0 holds a guestbook ML-DSA signer. */
+function rule0HasGuestbookMlDsa(rule: ContextRule): boolean {
+    return rule.signers.some((s) => isGuestbookMlDsaSigner(s, PUBLIC_MLDSA_VERIFIER_ADDRESS));
+}
+
+/** The unwrapped ceremony functions, for `runPrfCeremony`. */
+export const webAuthnFns = { startRegistration, startAuthentication };
+
+/**
+ * How many ledgers a signed auth entry stays valid (about five minutes). Setup
+ * retries wait for an unsubmitted entry to expire, and the kit's one-hour
+ * default would make that wait an hour. App transactions are signed and
+ * submitted at once, so nothing else changes.
+ */
+export const SIGNATURE_EXPIRATION_LEDGERS = 60;
+
 /**
  * The smart account client. Wallets are OpenZeppelin smart account contracts,
  * authenticated with WebAuthn passkeys.
  */
 export const account: SmartAccountKit = new SmartAccountKit({
     rpcUrl: PUBLIC_STELLAR_RPC_URL,
+    signatureExpirationLedgers: SIGNATURE_EXPIRATION_LEDGERS,
     networkPassphrase: PUBLIC_STELLAR_NETWORK_PASSPHRASE,
     accountWasmHash: PUBLIC_ACCOUNT_WASM_HASH,
     // New wallets run the current code; wallets created earlier run the legacy
     // code and keep working.
     acceptedWasmHashes: [PUBLIC_ACCOUNT_WASM_HASH, PUBLIC_LEGACY_ACCOUNT_WASM_HASH],
     acceptedBirthWasmHashes: [PUBLIC_ACCOUNT_WASM_HASH, PUBLIC_LEGACY_ACCOUNT_WASM_HASH],
-    // Ask every passkey ceremony for the PRF output the ML-DSA key derives from.
-    webAuthn: withPrf({ startRegistration, startAuthentication }),
+    // Creating a passkey always asks for PRF. A login asks only when rule 0
+    // holds an ML-DSA signer, since some authenticators fail a get with PRF.
+    webAuthn: withPrf(webAuthnFns, {
+        requestPrfOnGet: async () => {
+            const id = account.contractId;
+            if (!id) return false;
+            return rule0HasGuestbookMlDsa((await account.rules.get(0)).result);
+        },
+    }),
     // Cosign with the ML-DSA key when rule 0 holds a guestbook ML-DSA signer.
     cosignAuthEntry,
     webauthnVerifierAddress: PUBLIC_WEBAUTHN_VERIFIER_ADDRESS,
@@ -170,27 +197,16 @@ export function describeConnectionError(
     return null;
 }
 
-/**
- * Figure out if authenticating with a passkey was simply the user
- * dismissing the prompt. This can present itself in a few different ways,
- * depending on a user's computer/browser/etc.
- */
-export function userDismissedPasskey(err: unknown): boolean {
-    // The names of errors when the passkey prompt is declined
-    const dismissalNames = ['NotAllowedError', 'AbortError'];
+export { isPasskeyDismissal as userDismissedPasskey } from '#lib/stellar/pq/errors.js';
 
-    // Sometimes the error is itself the dismissal
-    const errName = (err as { name?: string } | null)?.name;
-    if (errName && dismissalNames.includes(errName)) {
-        return true;
-    }
-
-    // Sometimes, the error might be "wrapped" inside another error as a `cause`
-    const cause = (err as { cause?: unknown } | null)?.cause;
-    const causeName = (cause as { name?: string } | null)?.name;
-    if (causeName && dismissalNames.includes(causeName)) {
-        return true;
-    }
-
-    return false;
+/** The addresses and code hashes that `classifyAccount` checks an account against. */
+export function accountContext(contractId: string): AccountContext {
+    return {
+        contractId,
+        mldsaVerifier: PUBLIC_MLDSA_VERIFIER_ADDRESS,
+        webauthnVerifier: PUBLIC_WEBAUTHN_VERIFIER_ADDRESS,
+        scopePolicy: PUBLIC_RECOVERY_SCOPE_POLICY_ADDRESS,
+        currentWasmHash: PUBLIC_ACCOUNT_WASM_HASH,
+        legacyWasmHash: PUBLIC_LEGACY_ACCOUNT_WASM_HASH,
+    };
 }

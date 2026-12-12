@@ -62,6 +62,11 @@ describe('recovery seed', () => {
         expect(seed).toEqual(hkdf(ikm, 'ye-olde-guestbook/recovery/ml-dsa-65/v1', DEV_GUESTBOOK));
     });
 
+    it('lowercases the phrase before deriving', async () => {
+        const upper = await deriveRecoverySeed(PHRASE.toUpperCase(), DEV_GUESTBOOK);
+        expect(upper).toEqual(await deriveRecoverySeed(PHRASE, DEV_GUESTBOOK));
+    });
+
     it('differs from the signing seed for the same contract', async () => {
         const recovery = await deriveRecoverySeed(PHRASE, DEV_GUESTBOOK);
         const signing = await deriveSigningSeed(

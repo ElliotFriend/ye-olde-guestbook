@@ -12,6 +12,7 @@
         "check": "pnpm run bindings && svelte-kit sync && svelte-check --tsconfig ./tsconfig.json",
         "check:watch": "pnpm run bindings && svelte-kit sync && svelte-check --tsconfig ./tsconfig.json --watch",
         "test": "vitest run",
+        "test:e2e": "playwright test -c e2e/playwright.config.ts",
         "lint": "prettier --check . && eslint .",
         "format": "prettier --write ."
     },
@@ -27,6 +28,7 @@
     "devDependencies": {
         "@eslint/compat": "^2.1.1",
         "@eslint/js": "^10.0.1",
+        "@playwright/test": "^1.66.0",
         "@skeletonlabs/skeleton": "^5.0.7",
         "@skeletonlabs/skeleton-svelte": "^5.0.7",
         "@sveltejs/adapter-vercel": "^7.0.5",

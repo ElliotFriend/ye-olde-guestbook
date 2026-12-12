@@ -16,3 +16,10 @@ node_modules
 !.env.example
 vite.config.js.timestamp-*
 vite.config.ts.timestamp-*
+
+# Playwright output
+/e2e/test-results
+/e2e/playwright-report
+/test-results
+/playwright-report
+/blob-report
