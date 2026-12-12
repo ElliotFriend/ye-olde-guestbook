@@ -76,6 +76,18 @@ export class SetupVerificationError extends Error {
     }
 }
 
+/**
+ * The kit now holds a different wallet than the one setup started for. Setup
+ * reads and acts through the kit's current wallet, so it stops rather than
+ * read or sign for the wrong account.
+ */
+export class WalletChangedError extends Error {
+    constructor() {
+        super('The connected wallet changed during setup.');
+        this.name = 'WalletChangedError';
+    }
+}
+
 const BUSY_MESSAGE =
     'Setup is running in another tab or window. Finish it there, or close it and try again.';
 
@@ -118,6 +130,8 @@ export interface SetupDeps {
     };
     /** Called for each read error while polling, which keeps polling. */
     onPollError?(err: unknown): void;
+    /** Called when a step starts waiting to see whether an earlier submit landed. */
+    onWaiting?(): void;
     /** One PRF ceremony with the account's passkey. The caller zeroes the output. */
     ceremony(): Promise<Uint8Array | null>;
     /**
@@ -190,9 +204,17 @@ function memoryPendingStore(): SetupDeps['pending'] {
     };
 }
 
+/**
+ * The marker in localStorage. If storage refuses a write (quota, privacy mode),
+ * the marker is kept in memory instead, so it is still set before the submit
+ * and still guards this page.
+ */
 function storagePendingStore(storage: Storage, key: string): SetupDeps['pending'] {
+    const fallback = memoryPendingStore();
     return {
         get() {
+            const kept = fallback.get();
+            if (kept) return kept;
             try {
                 const p = JSON.parse(storage.getItem(key) ?? 'null') as Partial<PendingSubmit>;
                 return p &&
@@ -205,9 +227,34 @@ function storagePendingStore(storage: Storage, key: string): SetupDeps['pending'
                 return null;
             }
         },
-        set: (p) => storage.setItem(key, JSON.stringify(p)),
-        clear: () => storage.removeItem(key),
+        set(p) {
+            try {
+                storage.setItem(key, JSON.stringify(p));
+            } catch {
+                fallback.set(p);
+            }
+        },
+        clear() {
+            fallback.clear();
+            try {
+                storage.removeItem(key);
+            } catch {
+                // Nothing was stored, or storage is gone: either way no marker remains readable.
+            }
+        },
     };
+}
+
+/** localStorage in a browser, or undefined where it is missing or refused. */
+function browserStorage(): Storage | undefined {
+    // Only in a browser: Node 25+ warns on reading globalThis.localStorage
+    // without --localstorage-file.
+    if (typeof window === 'undefined') return undefined;
+    try {
+        return window.localStorage;
+    } catch {
+        return undefined;
+    }
 }
 
 export function createSetupDeps(
@@ -218,14 +265,17 @@ export function createSetupDeps(
 ): SetupDeps {
     const lockName = `pq-setup:${ctx.contractId}`;
     const locks = globalThis.navigator?.locks;
-    // Only in a browser: Node 25+ warns on reading globalThis.localStorage
-    // without --localstorage-file.
-    const storage: Storage | undefined =
-        typeof window === 'undefined' ? undefined : window.localStorage;
+    const storage = browserStorage();
+    // Rules are read, and transactions built and signed, through the kit's
+    // current wallet, so every such call first checks it is still this account.
+    const sameWallet = () => {
+        if (kit.contractId !== ctx.contractId) throw new WalletChangedError();
+    };
     return {
         ctx,
         signatureExpirationLedgers: options.signatureExpirationLedgers,
         async readState() {
+            sameWallet();
             const [rules, wasmHash] = await Promise.all([
                 readAllRules(kit),
                 readAccountWasmHash(kit.rpc, ctx.contractId),
@@ -243,25 +293,37 @@ export function createSetupDeps(
             ? storagePendingStore(storage, `pq-setup-pending:${ctx.contractId}`)
             : memoryPendingStore(),
         async ceremony() {
+            sameWallet();
             const credentialId = kit.credentialId;
             if (!credentialId) throw new Error('No passkey is connected.');
             return runPrfCeremony(fns, credentialId);
         },
         async submit(tx, expiration) {
+            sameWallet();
             const result = await kit.signAndSubmitAdmin(tx, { ...RULE_0, expiration });
             if (!result.success) throw new SetupTransactionError(result.error);
         },
         build: {
-            upgrade: async () => (await kit.upgrade(ctx.currentWasmHash)) as Tx,
-            addRecoveryRule: async (keyData) =>
-                (await kit.rules.add(...recoveryRuleArgs(ctx, keyData))) as Tx,
-            removeRule: async (id) => (await kit.rules.remove(id)) as Tx,
-            addSigningKey: async (keyData) =>
-                (await kit.signers.addBatch(
+            async upgrade() {
+                sameWallet();
+                return (await kit.upgrade(ctx.currentWasmHash)) as Tx;
+            },
+            async addRecoveryRule(keyData) {
+                sameWallet();
+                return (await kit.rules.add(...recoveryRuleArgs(ctx, keyData))) as Tx;
+            },
+            async removeRule(id) {
+                sameWallet();
+                return (await kit.rules.remove(id)) as Tx;
+            },
+            async addSigningKey(keyData) {
+                sameWallet();
+                return (await kit.signers.addBatch(
                     0,
                     [{ tag: 'External', values: [ctx.mldsaVerifier, keyData as Buffer] }],
                     { existingSignerCount: 1 },
-                )) as Tx,
+                )) as Tx;
+            },
         },
     };
 }
@@ -361,8 +423,11 @@ const pastExpiry = (marker: PendingSubmit, ledger: number) =>
  * Polls until the account moves off `marker.from` (returns the new state) or
  * the signed entry can no longer land (returns null). Read errors are
  * reported and polling goes on: a flaky RPC must not unblock a retry early.
+ * A wallet switch throws `WalletChangedError` and leaves the marker in place,
+ * since another account's rules say nothing about whether this submit landed.
  */
 async function waitForMove(deps: SetupDeps, marker: PendingSubmit): Promise<AccountState | null> {
+    deps.onWaiting?.();
     for (;;) {
         await deps.sleep(POLL_INTERVAL_MS);
         let ledger: number;
@@ -373,6 +438,7 @@ async function waitForMove(deps: SetupDeps, marker: PendingSubmit): Promise<Acco
             ledger = await deps.latestLedger();
             state = await deps.readState();
         } catch (err) {
+            if (err instanceof WalletChangedError) throw err;
             deps.onPollError?.(err);
             continue;
         }
@@ -433,6 +499,11 @@ async function run(
     try {
         await deps.submit(tx, expiration);
     } catch (err) {
+        // The guard runs before anything is signed, so this submit can't land.
+        if (err instanceof WalletChangedError) {
+            deps.pending.clear();
+            throw err;
+        }
         const failure = err instanceof SetupTransactionError ? err : new SetupTransactionError(err);
         if (failedBeforeSigning(err)) {
             deps.pending.clear();
@@ -600,6 +671,13 @@ export function describeSetupError(err: unknown): { title: string; description: 
     while (current && typeof current === 'object' && !seen.has(current)) {
         seen.add(current);
 
+        if (current instanceof WalletChangedError) {
+            return {
+                title: 'You switched accounts',
+                description:
+                    'You switched accounts during setup, so it stopped. Nothing was sent for the new account. Log back in to the account you were setting up to continue.',
+            };
+        }
         if (current instanceof SetupBusyError) {
             return { title: 'Setup is already running', description: BUSY_MESSAGE };
         }

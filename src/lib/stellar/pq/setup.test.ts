@@ -1,5 +1,6 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { xdr, type contract } from '@stellar/stellar-sdk';
+import type { SmartAccountKit } from 'smart-account-kit';
 import type { AccountContext, AccountState } from './accountState';
 import { RECOVERY_RULE_NAME } from './accountState';
 import { MlDsaKeyMismatchError, PrfUnavailableError } from './cosigner';
@@ -12,8 +13,10 @@ import {
     SetupVerificationError,
     UnexpectedAccountStateError,
     UnstablePrfError,
+    WalletChangedError,
     addRecoveryRule,
     addSigningKey,
+    createSetupDeps,
     deriveStableSigningKey,
     describeSetupError,
     recoveryKeyDataFromPhrase,
@@ -79,6 +82,12 @@ function fakeDeps(
     const modes: SubmitMode[] = [];
     const ceremonies = [...(opts.ceremonies ?? [])];
     const sleeps: number[] = [];
+    let switched = false;
+    let waits = 0;
+    /** The guard createSetupDeps puts in front of every wallet-bound call. */
+    const guard = () => {
+        if (switched) throw new WalletChangedError();
+    };
 
     function apply(tx: Tx) {
         const s = state;
@@ -148,6 +157,7 @@ function fakeDeps(
         ctx,
         signatureExpirationLedgers: EXPIRY,
         async readState() {
+            guard();
             if (inFlight && --inFlight.pollsLeft <= 0) {
                 apply(inFlight.tx);
                 inFlight = null;
@@ -163,6 +173,7 @@ function fakeDeps(
             ledger += 1;
         },
         async ceremony() {
+            guard();
             const next = ceremonies.shift();
             if (next === undefined) throw new Error('unexpected ceremony');
             return next;
@@ -177,7 +188,11 @@ function fakeDeps(
             },
         },
         onPollError: (err) => pollErrors.push(err),
+        onWaiting: () => {
+            waits++;
+        },
         async submit(raw, expiration) {
+            guard();
             const tx = raw as unknown as Tx;
             submitted.push(tx);
             expirations.push(expiration);
@@ -201,11 +216,13 @@ function fakeDeps(
             }
         },
         build: {
-            upgrade: async () => asTx({ op: 'upgrade' }),
-            addRecoveryRule: async (keyData) =>
-                asTx({ op: 'addRecoveryRule', keyData, args: recoveryRuleArgs(ctx, keyData) }),
-            removeRule: async (id) => asTx({ op: 'removeRule', id }),
-            addSigningKey: async (keyData) => asTx({ op: 'addSigningKey', keyData }),
+            upgrade: async () => (guard(), asTx({ op: 'upgrade' })),
+            addRecoveryRule: async (keyData) => (
+                guard(),
+                asTx({ op: 'addRecoveryRule', keyData, args: recoveryRuleArgs(ctx, keyData) })
+            ),
+            removeRule: async (id) => (guard(), asTx({ op: 'removeRule', id })),
+            addSigningKey: async (keyData) => (guard(), asTx({ op: 'addSigningKey', keyData })),
         },
     };
 
@@ -220,6 +237,13 @@ function fakeDeps(
         },
         get marker() {
             return marker;
+        },
+        get waits() {
+            return waits;
+        },
+        /** The kit now holds a different wallet than the one setup started for. */
+        switchWallet() {
+            switched = true;
         },
         /** A transaction an earlier page submitted, landing on the n-th state read. */
         landAfterPolls(tx: Tx, polls: number) {
@@ -550,6 +574,69 @@ describe('in-flight guard', () => {
         expect(g.marker).toBeNull();
     });
 
+    it('reports waiting after a failed submit and on resume, not on a clean submit', async () => {
+        const f = fakeDeps(legacy);
+        await upgradeCode(f.deps);
+        expect(f.waits).toBe(0);
+
+        const g = fakeDeps(current);
+        g.nextSubmit({ kind: 'land-after-polls', polls: 2 });
+        await addRecoveryRule(g.deps, key(9));
+        expect(g.waits).toBe(1);
+
+        const h = fakeDeps(current);
+        h.deps.pending.set({
+            step: 'addRecoveryRule',
+            expiresAfter: 1000 + EXPIRY + 1,
+            from: stateFingerprint(current),
+        });
+        await addRecoveryRule(h.deps, key(9)).catch(() => undefined);
+        expect(h.waits).toBe(1);
+    });
+
+    it('a wallet switch while polling throws WalletChangedError and keeps the marker', async () => {
+        const f = fakeDeps(current);
+        f.nextSubmit({ kind: 'land-after-polls', polls: 5 });
+        const sleep = f.deps.sleep;
+        f.deps.sleep = async (ms) => {
+            await sleep(ms);
+            f.switchWallet();
+        };
+        const err = await addRecoveryRule(f.deps, key(9)).catch((e: unknown) => e);
+        expect(err).toBeInstanceOf(WalletChangedError);
+        expect(f.pollErrors).toEqual([]);
+        expect(f.marker).toMatchObject({
+            step: 'addRecoveryRule',
+            from: stateFingerprint(current),
+        });
+
+        // Same on resume: the other wallet's rules never clear this account's marker.
+        const g = fakeDeps(current);
+        const marker = {
+            step: 'addRecoveryRule',
+            expiresAfter: 1000 + EXPIRY + 1,
+            from: stateFingerprint(current),
+        };
+        g.deps.pending.set(marker);
+        g.deps.sleep = async () => g.switchWallet();
+        await expect(addRecoveryRule(g.deps, key(9))).rejects.toBeInstanceOf(WalletChangedError);
+        expect(g.marker).toEqual(marker);
+        expect(g.submitted).toEqual([]);
+    });
+
+    it('a wallet switch before submitting clears the marker and submits nothing', async () => {
+        const f = fakeDeps(legacy);
+        const latestLedger = f.deps.latestLedger;
+        f.deps.latestLedger = async () => {
+            f.switchWallet();
+            return latestLedger();
+        };
+        await expect(upgradeCode(f.deps)).rejects.toBeInstanceOf(WalletChangedError);
+        expect(f.submitted).toEqual([]);
+        expect(f.sleeps).toEqual([]);
+        expect(f.marker).toBeNull();
+    });
+
     it('sets the marker before submitting and clears it after', async () => {
         const f = fakeDeps(legacy);
         let seen: PendingSubmit | null = null;
@@ -652,6 +739,36 @@ describe('repairs', () => {
         ]);
     });
 
+    it('repairKeepRecoveryRule stops before building the second removal after a wallet switch', async () => {
+        const f = fakeDeps({
+            kind: 'needs-repair',
+            problem: 'multiple-recovery-rules',
+            recoveryRules: [
+                { id: 1, keyData: key(1) },
+                { id: 2, keyData: key(9) },
+                { id: 3, keyData: key(3) },
+            ],
+            signingKeyData: null,
+        });
+        const built: number[] = [];
+        const removeRule = f.deps.build.removeRule;
+        f.deps.build.removeRule = async (id) => {
+            const tx = await removeRule(id);
+            built.push(id);
+            return tx;
+        };
+        const submit = f.deps.submit;
+        f.deps.submit = async (tx, expiration) => {
+            await submit(tx, expiration);
+            f.switchWallet();
+        };
+        await expect(repairKeepRecoveryRule(f.deps, key(9))).rejects.toBeInstanceOf(
+            WalletChangedError,
+        );
+        expect(built).toEqual([1]);
+        expect(f.submitted).toEqual([{ op: 'removeRule', id: 1 }]);
+    });
+
     it('repairKeepRecoveryRule removes nothing when no rule matches', async () => {
         const f = fakeDeps({
             kind: 'needs-repair',
@@ -689,6 +806,79 @@ describe('recoveryKeyDataFromPhrase', () => {
     });
 });
 
+describe('createSetupDeps', () => {
+    afterEach(() => {
+        vi.unstubAllGlobals();
+    });
+
+    const call = vi.fn();
+    const fakeKit = (contractId: string | undefined) =>
+        ({
+            contractId,
+            credentialId: 'cred',
+            rpc: { getLatestLedger: async () => ({ sequence: 1 }), getLedgerEntries: call },
+            upgrade: call,
+            rules: { add: call, remove: call, get: call, getAll: call, count: call },
+            signers: { addBatch: call },
+            signAndSubmitAdmin: call,
+        }) as unknown as SmartAccountKit;
+    const webAuthn = { startAuthentication: call, startRegistration: call } as never;
+    const options = { signatureExpirationLedgers: EXPIRY };
+
+    it('refuses every wallet-bound call once the kit holds another wallet', async () => {
+        for (const id of ['COTHER', undefined]) {
+            call.mockClear();
+            const deps = createSetupDeps(fakeKit(id), ctx, webAuthn, options);
+            const attempts: (() => Promise<unknown>)[] = [
+                () => deps.readState(),
+                () => deps.ceremony(),
+                () => deps.submit({} as never, 5),
+                () => deps.build.upgrade(),
+                () => deps.build.addRecoveryRule(key(9)),
+                () => deps.build.removeRule(1),
+                () => deps.build.addSigningKey(key(5)),
+            ];
+            for (const attempt of attempts) {
+                await expect(attempt()).rejects.toBeInstanceOf(WalletChangedError);
+            }
+            expect(call).not.toHaveBeenCalled();
+            // The ledger isn't the wallet's, so it still reads.
+            await expect(deps.latestLedger()).resolves.toBe(1);
+        }
+    });
+
+    it('keeps the pending marker in memory when localStorage refuses it', () => {
+        const store = new Map<string, string>();
+        vi.stubGlobal('window', {
+            localStorage: {
+                getItem: (k: string) => store.get(k) ?? null,
+                setItem: () => {
+                    throw new Error('QuotaExceededError');
+                },
+                removeItem: (k: string) => store.delete(k),
+            },
+        });
+        const deps = createSetupDeps(fakeKit(ctx.contractId), ctx, webAuthn, options);
+        const marker = { step: 'upgradeCode', expiresAfter: 10, from: 'x' };
+        expect(() => deps.pending.set(marker)).not.toThrow();
+        expect(deps.pending.get()).toEqual(marker);
+        deps.pending.clear();
+        expect(deps.pending.get()).toBeNull();
+    });
+
+    it('uses an in-memory marker when localStorage is unavailable', () => {
+        vi.stubGlobal('window', {
+            get localStorage(): Storage {
+                throw new Error('SecurityError');
+            },
+        });
+        const deps = createSetupDeps(fakeKit(ctx.contractId), ctx, webAuthn, options);
+        const marker = { step: 'upgradeCode', expiresAfter: 10, from: 'x' };
+        deps.pending.set(marker);
+        expect(deps.pending.get()).toEqual(marker);
+    });
+});
+
 describe('describeSetupError', () => {
     it('unwraps a kit-wrapped cause', () => {
         const kitError = Object.assign(new Error('Signing failed'), {
@@ -711,6 +901,14 @@ describe('describeSetupError', () => {
         );
         expect(describeSetupError(new RecoveryRuleMismatchError())?.description).toBe(
             "That phrase doesn't match this account's recovery rule. Nothing changed.",
+        );
+        expect(describeSetupError(new WalletChangedError())).toEqual({
+            title: 'You switched accounts',
+            description:
+                'You switched accounts during setup, so it stopped. Nothing was sent for the new account. Log back in to the account you were setting up to continue.',
+        });
+        expect(describeSetupError(new SetupTransactionError(new WalletChangedError()))?.title).toBe(
+            'You switched accounts',
         );
         expect(describeSetupError(new SetupBusyError())?.description).toBe(
             'Setup is running in another tab or window. Finish it there, or close it and try again.',

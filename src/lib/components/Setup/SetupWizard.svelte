@@ -28,6 +28,7 @@
         RecoveryRuleMismatchError,
         SetupBusyError,
         UnexpectedAccountStateError,
+        WalletChangedError,
         addRecoveryRule,
         addSigningKey,
         createSetupDeps,
@@ -126,6 +127,7 @@
     let beforeLostPhrase = $state.raw<{ plan: StepId[]; index: number } | null>(null);
 
     let running = $state(false);
+    let waiting = $state(false);
     let pollWarning = $state(false);
     let busy = $state(false);
     let done = $state(false);
@@ -195,6 +197,9 @@
             onPollError: () => {
                 pollWarning = true;
             },
+            onWaiting: () => {
+                waiting = true;
+            },
         };
         flowContractId = id;
         clearKeys();
@@ -252,6 +257,11 @@
         // Engine errors never carry a phrase; phrase errors stay in RecoveryPhraseStep.
         console.error('[setup]', err);
         if (hasInChain(err, SetupBusyError)) busy = true;
+        // The kit holds another wallet now: stop, as when the wallet switches between steps.
+        if (hasInChain(err, WalletChangedError)) {
+            void restartAndRefresh(SWITCHED);
+            return;
+        }
         // A retry can't succeed from a state the step doesn't start from: start
         // over from where the account stands.
         if (!isPasskeyDismissal(err) && hasInChain(err, UnexpectedAccountStateError)) {
@@ -271,6 +281,7 @@
         running = true;
         error = null;
         notice = null;
+        waiting = false;
         pollWarning = false;
         try {
             await afterStep(await work(deps));
@@ -278,6 +289,7 @@
             onStepError(err);
         } finally {
             running = false;
+            waiting = false;
             pollWarning = false;
         }
     }
@@ -439,6 +451,11 @@
                 {#if running && pollWarning}
                     <p class="text-sm" role="status" data-testid="setup-poll-warning">
                         Can't reach the network right now. Still checking whether that went through…
+                        Reloading is safe.
+                    </p>
+                {:else if running && waiting}
+                    <p class="text-sm" role="status" data-testid="setup-waiting">
+                        Checking whether that went through…
                     </p>
                 {/if}
             </div>
